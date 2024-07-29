@@ -12276,6 +12276,8 @@ uint64_t exit_selfie(uint64_t exit_code, char* extras) {
 int main(int argc, char** argv) {
   uint64_t exit_code;
 
+  printf("selfie: This is Rei Kacani's Selfie!");
+
   init_selfie((uint64_t) argc, (uint64_t*) argv);
 
   init_library();
