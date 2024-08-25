@@ -15,7 +15,11 @@ C\* Symbols: `integer`, `character`, `string`, `identifier`, `,`, `;`, `(`, `)`,
 with:
 
 ```
-integer    = digit { digit } .
+integer    = decimal | hexadecimal .
+
+decimal    = digit { digit } .
+
+hexadecimal= ( "0x" | "0X" ) hexdigit { hexdigit } .
 
 character  = "'" printable_character "'" .
 
@@ -28,6 +32,8 @@ and:
 
 ```
 digit  = "0" | ... | "9" .
+
+hexdigit= digit | "a" | ... | "f" | "A" | ... | "F" .
 
 letter = "a" | ... | "z" | "A" | ... | "Z" .
 ```

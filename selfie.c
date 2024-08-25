@@ -141,6 +141,7 @@ char* store_character(char* s, uint64_t i, char c);
 
 uint64_t is_letter(char c);
 uint64_t is_digit(char c);
+uint64_t is_hex_digit(char c);
 
 char*    string_alloc(uint64_t l);
 uint64_t string_length(char* s);
@@ -149,6 +150,7 @@ void     string_reverse(char* s);
 uint64_t string_compare(char* s, char* t);
 
 uint64_t atoi(char* s);
+uint64_t atoi_hexadecimal(char* s);
 char*    itoa(uint64_t n, char* s, uint64_t b, uint64_t d, uint64_t a);
 
 uint64_t fixed_point_ratio(uint64_t a, uint64_t b, uint64_t f);
@@ -2812,6 +2814,32 @@ uint64_t is_digit(char c) {
     return 0;
 }
 
+uint64_t is_hex_digit(char c) {
+  uint64_t result;
+  result = 0;
+
+  if (c >= '0') {
+    if (c <= '9') {
+      result = 1;
+    }
+    else {
+      if (c >= 'a') {
+        if (c <= 'f') {
+          result = 1;
+        }
+      }
+      if (c >= 'A') {
+        if (c <= 'F') {
+          result = 1;
+        }
+      }
+    }
+  }
+  // No need for an else statement, result is already 0 for any other character
+
+  return result;
+}
+
 char* string_alloc(uint64_t l) {
   // allocates zeroed memory for a string of l characters
   // plus a null terminator aligned to word size
@@ -2886,9 +2914,9 @@ uint64_t string_compare(char* s, char* t) {
 }
 
 uint64_t atoi(char* s) {
-  uint64_t i;
-  uint64_t n;
-  uint64_t c;
+  uint64_t i;  // index that points at the beginning to the leftmost digit in s
+  uint64_t n;  // numerical value of string s
+  uint64_t c;  // each character iteration of string s
   uint64_t sign;
 
   // the conversion of the ASCII string in s to its
@@ -2932,6 +2960,97 @@ uint64_t atoi(char* s) {
     else if (n == UINT64_MAX / 10)
       if (c <= UINT64_MAX % 10)
         n = n * 10 + c;
+      else {
+        // s contains a decimal number larger than UINT64_MAX
+        printf("%s: cannot convert out-of-bound number %s\n", selfie_name, s);
+
+        exit(EXITCODE_SCANNERERROR);
+      }
+    else {
+      // s contains a decimal number larger than UINT64_MAX
+      printf("%s: cannot convert out-of-bound number %s\n", selfie_name, s);
+
+      exit(EXITCODE_SCANNERERROR);
+    }
+
+    // go to the next digit
+    i = i + 1;
+
+    // load character (one byte) at index i in s from memory requires
+    // bit shifting since memory access can only be done at word granularity
+    c = load_character(s, i);
+  }
+
+  if (sign)
+    if (n <= INT64_MIN)
+      return -n;
+    else {
+      // s contains a decimal number smaller than INT64_MIN
+      printf("%s: cannot convert out-of-bound number %s\n", selfie_name, s);
+
+      exit(EXITCODE_SCANNERERROR);
+    }
+  else
+    return n;
+}
+
+uint64_t atoi_hexadecimal(char* s) {
+  uint64_t i;  // index that points at the beginning to the leftmost digit in s
+  uint64_t n;  // numerical value of string s
+  uint64_t c;  // each character iteration of string s
+  uint64_t sign;
+
+  // the conversion of the ASCII string in s to its
+  // numerical value n begins with the leftmost digit in s
+  i = 0;
+
+  // and the numerical value 0 for n
+  n = 0;
+
+  // load character (one byte) at index i in s from memory requires
+  // bit shifting since memory access can only be done at word granularity
+  c = load_character(s, i);
+
+  // only used by console argument scanner
+  if (c == '-') {
+    sign = 1;
+
+    i = i + 1;
+
+    c = load_character(s, i);
+  } else
+    sign = 0;
+
+  // loop until s is terminated
+  while (c != 0) {
+    if (c >= 'a') {
+      if (c <= 'f') {
+        c = c - 'a' + 10; // convert ASCII to hexadecimal digit
+      }
+    } else if (c >= 'A') {
+      if (c <= 'F') {
+        c = c - 'A' + 10; // convert ASCII to hexadecimal digit
+      }
+    } else if (c >= '0') {
+      if(c <= '9') {
+        c = c - '0';
+      }
+    }
+
+    if (c > 15) {
+      printf("%s: cannot convert non-hexadecimal number %s\n", selfie_name, s);
+
+      exit(EXITCODE_SCANNERERROR);
+    }
+
+    // assert: s contains an hexadecimal number
+
+    // use base 16 but detect wrap around
+    if (n < UINT64_MAX / 16)
+      n = n * 16 + c;
+    else if (n == UINT64_MAX / 16)
+      if (c <= UINT64_MAX % 16)
+        n = n * 16 + c;
       else {
         // s contains a decimal number larger than UINT64_MAX
         printf("%s: cannot convert out-of-bound number %s\n", selfie_name, s);
@@ -3772,7 +3891,74 @@ void get_symbol() {
           // 0 is 0, not 00, 000, etc.
           get_character();
 
-          literal = 0;
+          if (character == 'x') {
+            // Handle hexadecimal integer literal
+            get_character();
+            // Accommodate integer and null for termination
+            integer = string_alloc(MAX_INTEGER_LENGTH);
+            i = 0;
+            while (is_hex_digit(character)) {
+              if (i >= MAX_INTEGER_LENGTH) {
+                if (integer_is_signed)
+                  syntax_error_message("signed integer out of bound");
+                else
+                  syntax_error_message("unsigned integer out of bound");
+                exit(EXITCODE_SCANNERERROR);
+              }
+              store_character(integer, i, character);
+              i = i + 1;
+              get_character();
+            }
+            store_character(integer, i, 0); // Null-terminated string
+            literal = atoi_hexadecimal(integer);
+
+            if (integer_is_signed) {
+              if (literal > INT_MIN) {
+                syntax_error_message("signed integer out of target bound");
+                  exit(EXITCODE_SCANNERERROR);
+              }
+            }
+            else if (literal > UINT_MAX) {
+              syntax_error_message("unsigned integer out of target bound");
+              exit(EXITCODE_SCANNERERROR);
+            }
+          }
+          else if(character == 'X'){
+            // Handle hexadecimal integer literal
+            get_character();
+            // Accommodate integer and null for termination
+            integer = string_alloc(MAX_INTEGER_LENGTH);
+            i = 0;
+            while (is_hex_digit(character)) {
+              if (i >= MAX_INTEGER_LENGTH) {
+                  if (integer_is_signed)
+                    syntax_error_message("signed integer out of bound");
+                  else
+                    syntax_error_message("unsigned integer out of bound");
+                  exit(EXITCODE_SCANNERERROR);
+              }
+              store_character(integer, i, character);
+              i = i + 1;
+              get_character();
+            }
+            store_character(integer, i, 0); // Null-terminated string
+            literal = atoi_hexadecimal(integer);
+
+            if (integer_is_signed) {
+              if (literal > INT_MIN) {
+                syntax_error_message("signed integer out of target bound");
+                exit(EXITCODE_SCANNERERROR);
+              }
+            }
+            else if (literal > UINT_MAX) {
+              syntax_error_message("unsigned integer out of target bound");
+              exit(EXITCODE_SCANNERERROR);
+            }
+          }
+          else {
+            // 0 is 0, not 00, 000, etc.
+            literal = 0;
+          }
         } else {
           // accommodate integer and null for termination
           integer = string_alloc(MAX_INTEGER_LENGTH);
