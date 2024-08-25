@@ -355,8 +355,8 @@ uint64_t last_nid = 0; // last nid is 0
 
 uint64_t current_nid = 1; // first nid is 1
 
-uint64_t printing_comments = 1;
-
+uint64_t printing_comments             = 1;
+uint64_t printing_reuse                = 0;
 uint64_t printing_propagated_constants = 1;
 
 uint64_t inputs_are_symbolic = 1; // inputs are always symbolic
@@ -374,7 +374,8 @@ void signed_fit_bitvec_sort(uint64_t* sid, uint64_t value);
 uint64_t eval_array_size(uint64_t* line);
 uint64_t eval_element_size(uint64_t* line);
 
-void fit_array_sorts(uint64_t* array_sid, uint64_t index, uint64_t value);
+void fit_array_index_sort(uint64_t* array_sid, uint64_t index);
+void fit_array_element_sort(uint64_t* array_sid, uint64_t value);
 
 void match_sorts(uint64_t* sid1, uint64_t* sid2, char* comment);
 void match_array_sorts(uint64_t* array_sid, uint64_t* index_sid, uint64_t* value_sid);
@@ -425,6 +426,8 @@ uint64_t eval_line_for(uint64_t core, uint64_t* lines);
 uint64_t eval_property(uint64_t core, uint64_t* line, uint64_t bad);
 uint64_t eval_property_for(uint64_t core, uint64_t* lines, uint64_t bad);
 
+uint64_t* memcopy(uint64_t* destination, uint64_t* source, uint64_t bytes);
+
 void eval_init(uint64_t* line);
 
 uint64_t eval_next(uint64_t* line);
@@ -432,12 +435,12 @@ uint64_t eval_next_for(uint64_t core, uint64_t* lines);
 void apply_next(uint64_t* line);
 void apply_next_for(uint64_t core, uint64_t* lines);
 
-uint64_t* memcopy(uint64_t* destination, uint64_t* source, uint64_t bytes);
-
 void save_state(uint64_t* line);
 void save_state_for(uint64_t core, uint64_t* lines);
 void restore_state(uint64_t* line);
 void restore_state_for(uint64_t core, uint64_t* lines);
+void reset_state(uint64_t* line);
+void reset_state_for(uint64_t core, uint64_t* lines);
 
 // ------------------------ GLOBAL CONSTANTS -----------------------
 
@@ -651,9 +654,12 @@ void print_kernel_state(uint64_t core);
 
 uint64_t* NID_MAX_STRING_LENGTH = (uint64_t*) 0;
 
+uint64_t SYSCALL_OPEN = 1024; // legacy syscall
+
 uint64_t* NID_EXIT_SYSCALL_ID   = (uint64_t*) 0;
 uint64_t* NID_BRK_SYSCALL_ID    = (uint64_t*) 0;
 uint64_t* NID_OPENAT_SYSCALL_ID = (uint64_t*) 0;
+uint64_t* NID_OPEN_SYSCALL_ID   = (uint64_t*) 0;
 uint64_t* NID_READ_SYSCALL_ID   = (uint64_t*) 0;
 uint64_t* NID_WRITE_SYSCALL_ID  = (uint64_t*) 0;
 
@@ -682,6 +688,7 @@ uint64_t* eval_file_descriptor_nid  = (uint64_t*) 0;
 uint64_t* next_file_descriptor_nid  = (uint64_t*) 0;
 
 uint64_t* state_input_buffer_nid = (uint64_t*) 0;
+uint64_t* init_input_buffer_nid  = (uint64_t*) 0;
 uint64_t* next_input_buffer_nid  = (uint64_t*) 0;
 
 uint64_t* state_readable_bytes_nid = (uint64_t*) 0;
@@ -717,6 +724,9 @@ void init_interface_kernel() {
   NID_OPENAT_SYSCALL_ID = new_constant(OP_CONSTD, SID_MACHINE_WORD,
     SYSCALL_OPENAT, 0,
     format_comment_binary("openat syscall ID", SYSCALL_OPENAT));
+  NID_OPEN_SYSCALL_ID = new_constant(OP_CONSTD, SID_MACHINE_WORD,
+    SYSCALL_OPEN, 0,
+    format_comment_binary("open syscall ID", SYSCALL_OPEN));
   NID_READ_SYSCALL_ID = new_constant(OP_CONSTD, SID_MACHINE_WORD,
     SYSCALL_READ, 0,
     format_comment_binary("read syscall ID", SYSCALL_READ));
@@ -1077,6 +1087,8 @@ uint64_t* NID_VIRTUAL_HALF_WORD_SIZE_MINUS_1   = (uint64_t*) 0;
 uint64_t* NID_VIRTUAL_SINGLE_WORD_SIZE_MINUS_1 = (uint64_t*) 0;
 uint64_t* NID_VIRTUAL_DOUBLE_WORD_SIZE_MINUS_1 = (uint64_t*) 0;
 
+uint64_t* NID_HIGHEST_VIRTUAL_ADDRESS = (uint64_t*) 0;
+
 // code segment
 
 uint64_t CODEWORDSIZEINBITS = 32;
@@ -1244,7 +1256,10 @@ uint64_t* eval_core_0_stack_segment_data_flow_nid = (uint64_t*) 0;
 void init_memory_sorts(uint64_t max_code_size, uint64_t max_data_size) {
   uint64_t saved_reuse_lines;
 
-  if (VIRTUAL_ADDRESS_SPACE > WORDSIZEINBITS)
+  if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS)
+    NID_HIGHEST_VIRTUAL_ADDRESS = new_constant(OP_CONSTD, SID_MACHINE_WORD,
+      two_to_the_power_of(VIRTUAL_ADDRESS_SPACE) - 1, 0, "highest virtual address");
+  else if (VIRTUAL_ADDRESS_SPACE > WORDSIZEINBITS)
     VIRTUAL_ADDRESS_SPACE = WORDSIZEINBITS;
 
   SID_VIRTUAL_ADDRESS = new_bitvec(VIRTUAL_ADDRESS_SPACE,
@@ -1558,6 +1573,7 @@ uint64_t* extend_half_word_to_machine_word(char* op, uint64_t* word_nid);
 uint64_t* load_data_flow(uint64_t* ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid,
   uint64_t* other_data_flow_nid);
+uint64_t* load_valid_address(uint64_t* ir_nid, uint64_t* register_file_nid);
 uint64_t* load_no_seg_faults(uint64_t* ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid);
 
@@ -1575,6 +1591,7 @@ uint64_t* core_register_data_flow(uint64_t* pc_nid, uint64_t* ir_nid,
 uint64_t* get_rs1_value_plus_S_immediate(uint64_t* ir_nid, uint64_t* register_file_nid);
 uint64_t* store_memory_data_flow(uint64_t* ir_nid, uint64_t* register_file_nid,
   uint64_t* segment_nid, uint64_t* other_data_flow_nid);
+uint64_t* store_valid_address(uint64_t* ir_nid, uint64_t* register_file_nid);
 uint64_t* store_no_seg_faults(uint64_t* ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid);
 
@@ -1729,6 +1746,7 @@ uint64_t* decode_compressed_load_with_opcode(uint64_t* sid, uint64_t* c_ir_nid,
   uint64_t* c_ldsp_nid, uint64_t* c_lwsp_nid,
   uint64_t* c_ld_nid, uint64_t* c_lw_nid, char* comment,
   uint64_t* no_funct3_nid, uint64_t* no_opcode_nid);
+uint64_t* compressed_load_valid_address(uint64_t* c_ir_nid, uint64_t* register_file_nid);
 uint64_t* compressed_load_no_seg_faults(uint64_t* c_ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid);
 uint64_t* get_pc_value_plus_2(uint64_t* pc_nid);
@@ -1745,6 +1763,7 @@ uint64_t* get_sp_value_plus_CSS32_offset(uint64_t* c_ir_nid, uint64_t* register_
 uint64_t* get_sp_value_plus_CSS64_offset(uint64_t* c_ir_nid, uint64_t* register_file_nid);
 uint64_t* get_rs1_shift_value_plus_CS32_offset(uint64_t* c_ir_nid, uint64_t* register_file_nid);
 uint64_t* get_rs1_shift_value_plus_CS64_offset(uint64_t* c_ir_nid, uint64_t* register_file_nid);
+uint64_t* compressed_store_valid_address(uint64_t* c_ir_nid, uint64_t* register_file_nid);
 uint64_t* compressed_store_no_seg_faults(uint64_t* c_ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid);
 uint64_t* core_compressed_memory_data_flow(uint64_t* c_ir_nid,
@@ -1843,7 +1862,7 @@ uint64_t* NID_12_BIT_IMM_0 = (uint64_t*) 0;
 
 // RISC-U instruction switches
 
-uint64_t RISCU = 0; // restrict to RISC-U
+uint64_t RISCUONLY = 0; // restrict modeling to RISC-U only
 
 uint64_t* SID_INSTRUCTION_ID = (uint64_t*) 0;
 
@@ -2405,6 +2424,8 @@ uint64_t* RISC_V_MNEMONICS = (uint64_t*) 0;
 
 // ------------------------ GLOBAL VARIABLES -----------------------
 
+uint64_t riscu_only = 0;
+
 uint64_t* eval_instruction_ID_nids            = (uint64_t*) 0;
 uint64_t* eval_compressed_instruction_ID_nids = (uint64_t*) 0;
 uint64_t* eval_ID_nids                        = (uint64_t*) 0;
@@ -2414,7 +2435,7 @@ uint64_t* eval_ID_nids                        = (uint64_t*) 0;
 void init_instruction_mnemonics() {
   RISC_V_MNEMONICS = smalloc((ID_P_JALR + 1) * sizeof(char*));
 
-  *(RISC_V_MNEMONICS + ID_UNKOWN) = (uint64_t) "unknown";
+  *(RISC_V_MNEMONICS + ID_UNKOWN) = (uint64_t) "unknown RISC-V instruction";
 
   *(RISC_V_MNEMONICS + ID_ECALL) = (uint64_t) "ecall";
 
@@ -2730,7 +2751,7 @@ void init_instruction_sorts() {
   NID_ECALL = new_constant(OP_CONSTD, SID_INSTRUCTION_ID, ID_ECALL, 0, get_instruction_mnemonic(ID_ECALL));
 
   if (IS64BITTARGET) {
-    if (RISCU) {
+    if (RISCUONLY) {
       NID_LW = NID_DISABLED;
       NID_SW = NID_DISABLED;
     }
@@ -2773,7 +2794,7 @@ void init_instruction_sorts() {
 
   // RV32I instruction switches
 
-  if (RISCU) {
+  if (RISCUONLY) {
     NID_AUIPC = NID_DISABLED;
 
     NID_BNE  = NID_DISABLED;
@@ -2872,7 +2893,7 @@ void init_instruction_sorts() {
   NID_SRLW = NID_DISABLED;
   NID_SRAW = NID_DISABLED;
 
-  if (RISCU == 0)
+  if (RISCUONLY == 0)
     if (IS64BITTARGET) {
       NID_LWU = new_constant(OP_CONSTD, SID_INSTRUCTION_ID, ID_LWU, 0, get_instruction_mnemonic(ID_LWU));
 
@@ -2898,7 +2919,7 @@ void init_instruction_sorts() {
 
   // RV32M instruction switches
 
-  if (RISCU)
+  if (RISCUONLY)
     RV32M = 1;
 
   NID_MULH   = NID_DISABLED;
@@ -2907,7 +2928,7 @@ void init_instruction_sorts() {
   NID_DIV    = NID_DISABLED;
   NID_REM    = NID_DISABLED;
 
-  if (RISCU == 0) {
+  if (RISCUONLY == 0) {
     if (RV32M) {
       // MUL, DIVU, REMU already defined
       NID_MULH   = new_constant(OP_CONSTD, SID_INSTRUCTION_ID, ID_MULH, 0, get_instruction_mnemonic(ID_MULH));
@@ -2924,7 +2945,7 @@ void init_instruction_sorts() {
 
   // RV64M instruction switches
 
-  if (RISCU)
+  if (RISCUONLY)
     RV64M = 0;
 
   if (IS64BITTARGET == 0)
@@ -3035,7 +3056,7 @@ void init_compressed_instruction_sorts() {
 
   // RVC instruction switches
 
-  if (RISCU)
+  if (RISCUONLY)
     RVC = 0;
 
   NID_C_LI  = NID_DISABLED;
@@ -3313,10 +3334,24 @@ void print_model();
 
 // ------------------------ GLOBAL CONSTANTS -----------------------
 
-uint64_t number_of_binaries = 0; // number of loaded binaries
+int    rotor_argc = 0;
+char** rotor_argv = (char**) 0; // original rotor console invocation
+
+char* evaluate_model_option    = (char*) 0;
+char* debug_model_option       = (char*) 0;
+char* disassemble_model_option = (char*) 0;
+char* load_code_option         = (char*) 0;
+
+char* determine_min_max_option = (char*) 0;
 
 char* min_unroll_model_option = (char*) 0;
 char* max_unroll_model_option = (char*) 0;
+
+char* printing_comments_option             = (char*) 0;
+char* printing_propagated_constants_option = (char*) 0;
+
+char* printing_pseudoinstructions_option = (char*) 0;
+char* printing_smt_option                = (char*) 0;
 
 char* bad_exit_code_check_option  = (char*) 0;
 char* good_exit_code_check_option = (char*) 0;
@@ -3325,7 +3360,8 @@ char* exit_codes_check_option     = (char*) 0;
 char* division_by_zero_check_option  = (char*) 0;
 char* division_overflow_check_option = (char*) 0;
 
-char* seg_faults_check_option = (char*) 0;
+char* invalid_addresses_check_option = (char*) 0;
+char* seg_faults_check_option        = (char*) 0;
 
 char* bytes_to_read_option         = (char*) 0;
 char* cores_option                 = (char*) 0;
@@ -3335,8 +3371,13 @@ char* memory_word_size_option      = (char*) 0;
 char* heap_allowance_option        = (char*) 0;
 char* stack_allowance_option       = (char*) 0;
 
-char* printing_comments_option             = (char*) 0;
-char* printing_propagated_constants_option = (char*) 0;
+char* riscu_only_option = (char*) 0;
+char* no_RVC_option     = (char*) 0;
+char* no_RVM_option     = (char*) 0;
+
+uint64_t target_exit_code = 0; // model for given exit code
+
+uint64_t number_of_binaries = 0; // number of loaded binaries
 
 uint64_t evaluate_model    = 0;
 uint64_t output_assembly   = 0;
@@ -3349,7 +3390,8 @@ uint64_t check_exit_codes     = 1;
 uint64_t check_division_by_zero  = 1;
 uint64_t check_division_overflow = 1;
 
-uint64_t check_seg_faults = 1;
+uint64_t check_invalid_addresses = 1;
+uint64_t check_seg_faults        = 1;
 
 // ------------------------ GLOBAL VARIABLES -----------------------
 
@@ -3358,12 +3400,11 @@ uint64_t model_fd   = 0;         // file descriptor of open model file
 
 uint64_t w = 0; // number of written characters
 
-uint64_t target_exit_code = 0; // model for this exit code
-
 uint64_t* prop_is_instruction_known_nids           = (uint64_t*) 0;
 uint64_t* prop_illegal_instruction_nids            = (uint64_t*) 0;
 uint64_t* prop_illegal_compressed_instruction_nids = (uint64_t*) 0;
-uint64_t* prop_next_fetch_unaligned_nids           = (uint64_t*) 0;
+uint64_t* prop_next_fetch_invalid_address_nids     = (uint64_t*) 0;
+uint64_t* prop_next_fetch_unaligned_address_nids   = (uint64_t*) 0;
 uint64_t* prop_next_fetch_seg_faulting_nids        = (uint64_t*) 0;
 
 uint64_t* prop_is_syscall_id_known_nids = (uint64_t*) 0;
@@ -3385,11 +3426,17 @@ uint64_t are_exit_codes_different = 0;
 uint64_t* prop_division_by_zero_nids         = (uint64_t*) 0;
 uint64_t* prop_signed_division_overflow_nids = (uint64_t*) 0;
 
+uint64_t* prop_load_invalid_address_nids             = (uint64_t*) 0;
+uint64_t* prop_store_invalid_address_nids            = (uint64_t*) 0;
+uint64_t* prop_compressed_load_invalid_address_nids  = (uint64_t*) 0;
+uint64_t* prop_compressed_store_invalid_address_nids = (uint64_t*) 0;
+uint64_t* prop_stack_pointer_invalid_address_nids    = (uint64_t*) 0;
+
 uint64_t* prop_load_seg_faulting_nids             = (uint64_t*) 0;
 uint64_t* prop_store_seg_faulting_nids            = (uint64_t*) 0;
 uint64_t* prop_compressed_load_seg_faulting_nids  = (uint64_t*) 0;
 uint64_t* prop_compressed_store_seg_faulting_nids = (uint64_t*) 0;
-uint64_t* prop_stack_seg_faulting_nids            = (uint64_t*) 0;
+uint64_t* prop_stack_pointer_seg_faulting_nids    = (uint64_t*) 0;
 
 uint64_t* prop_brk_seg_faulting_nids    = (uint64_t*) 0;
 uint64_t* prop_openat_seg_faulting_nids = (uint64_t*) 0;
@@ -3398,11 +3445,68 @@ uint64_t* prop_write_seg_faulting_nids  = (uint64_t*) 0;
 
 // ------------------------- INITIALIZATION ------------------------
 
+void init_rotor(int argc, char** argv) {
+  uint64_t* v;
+
+  rotor_argc = argc;
+  rotor_argv = (char**) smalloc(argc * sizeof(uint64_t*));
+
+  v = (uint64_t*) rotor_argv;
+
+  while (argc > 0) {
+    *v = (uint64_t) string_copy(*argv);
+
+    v = v + 1;
+
+    argc = argc - 1;
+    argv = argv + 1;
+  }
+
+  evaluate_model_option    = "-m";
+  debug_model_option       = "-d";
+  disassemble_model_option = "-s";
+  load_code_option         = "-l";
+
+  determine_min_max_option = "-k";
+
+  min_unroll_model_option = "-kmin";
+  max_unroll_model_option = "-kmax";
+
+  printing_comments_option             = "-nocomments";
+  printing_propagated_constants_option = "-nopropagatedconstants";
+
+  printing_pseudoinstructions_option = "-p";
+  printing_smt_option                = "-smt";
+
+  bad_exit_code_check_option  = "-Pnobadexitcode";
+  good_exit_code_check_option = "-Pgoodexitcode";
+  exit_codes_check_option     = "-Pnoexitcodes";
+
+  division_by_zero_check_option  = "-Pnodivisionbyzero";
+  division_overflow_check_option = "-Pnodivisionoverflow";
+
+  invalid_addresses_check_option = "-Pnoinvalidaddresses";
+  seg_faults_check_option        = "-Pnosegfaults";
+
+  bytes_to_read_option           = "-bytestoread";
+  cores_option                   = "-cores";
+  virtual_address_space_option   = "-virtualaddressspace";
+  code_word_size_option          = "-codewordsize";
+  memory_word_size_option        = "-memorywordsize";
+  heap_allowance_option          = "-heapallowance";
+  stack_allowance_option         = "-stackallowance";
+
+  riscu_only_option = "-riscuonly";
+  no_RVC_option     = "-noRVC";
+  no_RVM_option     = "-noRVM";
+}
+
 void init_properties(uint64_t number_of_cores) {
   prop_is_instruction_known_nids           = allocate_lines(number_of_cores);
   prop_illegal_instruction_nids            = allocate_lines(number_of_cores);
   prop_illegal_compressed_instruction_nids = allocate_lines(number_of_cores);
-  prop_next_fetch_unaligned_nids           = allocate_lines(number_of_cores);
+  prop_next_fetch_invalid_address_nids     = allocate_lines(number_of_cores);
+  prop_next_fetch_unaligned_address_nids   = allocate_lines(number_of_cores);
   prop_next_fetch_seg_faulting_nids        = allocate_lines(number_of_cores);
 
   prop_is_syscall_id_known_nids = allocate_lines(number_of_cores);
@@ -3413,11 +3517,17 @@ void init_properties(uint64_t number_of_cores) {
   prop_division_by_zero_nids         = allocate_lines(number_of_cores);
   prop_signed_division_overflow_nids = allocate_lines(number_of_cores);
 
+  prop_load_invalid_address_nids             = allocate_lines(number_of_cores);
+  prop_store_invalid_address_nids            = allocate_lines(number_of_cores);
+  prop_compressed_load_invalid_address_nids  = allocate_lines(number_of_cores);
+  prop_compressed_store_invalid_address_nids = allocate_lines(number_of_cores);
+  prop_stack_pointer_invalid_address_nids    = allocate_lines(number_of_cores);
+
   prop_load_seg_faulting_nids             = allocate_lines(number_of_cores);
   prop_store_seg_faulting_nids            = allocate_lines(number_of_cores);
   prop_compressed_load_seg_faulting_nids  = allocate_lines(number_of_cores);
   prop_compressed_store_seg_faulting_nids = allocate_lines(number_of_cores);
-  prop_stack_seg_faulting_nids            = allocate_lines(number_of_cores);
+  prop_stack_pointer_seg_faulting_nids    = allocate_lines(number_of_cores);
 
   prop_brk_seg_faulting_nids    = allocate_lines(number_of_cores);
   prop_openat_seg_faulting_nids = allocate_lines(number_of_cores);
@@ -3454,6 +3564,9 @@ void save_multicore_states();
 void restore_states(uint64_t core);
 void restore_multicore_states();
 
+void reset_states(uint64_t core);
+void reset_multicore_states();
+
 void eval_multicore_states();
 
 uint64_t eval_constant_propagation();
@@ -3463,10 +3576,6 @@ void eval_rotor();
 void disassemble_rotor(uint64_t core);
 
 void print_unrolled_model();
-
-uint64_t rotor_arguments();
-
-uint64_t selfie_model();
 
 // ------------------------ GLOBAL CONSTANTS -----------------------
 
@@ -3520,6 +3629,17 @@ void init_binaries() {
   data_starts = smalloc(MAX_BINARIES * sizeof(uint64_t*));
   data_sizes  = smalloc(MAX_BINARIES * sizeof(uint64_t*));
 }
+
+// -----------------------------------------------------------------
+// ----------------------------- ROTOR -----------------------------
+// -----------------------------------------------------------------
+
+uint64_t parse_engine_arguments();
+uint64_t parse_model_arguments();
+
+uint64_t parse_rotor_arguments();
+
+uint64_t selfie_model();
 
 // *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~
 // -----------------------------------------------------------------
@@ -3790,27 +3910,23 @@ char* get_smt_op(uint64_t* line) {
   else if (op == OP_WRITE)
     return "store";
   else
-    return "unknown";
+    return "unknown SMT-LIB operator";
 }
 
 void declare_fun(uint64_t* line, uint64_t nid, char* type) {
   set_nid(line, nid);
   set_prefix(line, type);
   w = w + dprintf(output_fd, "(declare-fun %s%lu () %s%lu)",
-    get_prefix(line),
-    get_nid(line),
-    get_prefix(get_sid(line)),
-    get_nid(get_sid(line)));
+    get_prefix(line), get_nid(line),
+    get_prefix(get_sid(line)), get_nid(get_sid(line)));
 }
 
 void define_fun(uint64_t* line, uint64_t nid, char* type) {
   set_nid(line, nid);
   set_prefix(line, type);
   w = w + dprintf(output_fd, "(define-fun %s%lu () %s%lu ",
-    get_prefix(line),
-    get_nid(line),
-    get_prefix(get_sid(line)),
-    get_nid(get_sid(line)));
+    get_prefix(line), get_nid(line),
+    get_prefix(get_sid(line)), get_nid(get_sid(line)));
 }
 
 uint64_t get_size_in_hex_digits(uint64_t size_in_bits) {
@@ -3827,13 +3943,12 @@ void print_nid(uint64_t nid, uint64_t* line) {
 
 void print_comment(uint64_t* line) {
   if (printing_comments) {
-    if (get_comment(line) != NOCOMMENT) {
-      if (get_reuse(line) > 0)
-        w = w + dprintf(output_fd, " ; %s [reused %lu time(s)]", get_comment(line), get_reuse(line));
-      else
-        w = w + dprintf(output_fd, " ; %s", get_comment(line));
-    } else if (get_reuse(line) > 0)
-      w = w + dprintf(output_fd, " ; [reused %lu time(s)]", get_reuse(line));
+    if ((get_comment(line) != NOCOMMENT) + printing_reuse * (get_reuse(line) > 0) > 0)
+      w = w + dprintf(output_fd, " ;");
+    if (get_comment(line) != NOCOMMENT)
+      w = w + dprintf(output_fd, " %s", get_comment(line));
+    if (printing_reuse * (get_reuse(line) > 0) > 0)
+      w = w + dprintf(output_fd, " [reused %lu time(s)]", get_reuse(line));
   }
   w = w + dprintf(output_fd, "\n");
 }
@@ -3855,10 +3970,8 @@ uint64_t print_sort(uint64_t nid, uint64_t* line) {
     } else
       // assert: array
       w = w + dprintf(output_fd, "(Array %s%lu %s%lu)",
-        get_prefix(get_arg2(line)),
-        get_nid(get_arg2(line)),
-        get_prefix(get_arg3(line)),
-        get_nid(get_arg3(line)));
+        get_prefix(get_arg2(line)), get_nid(get_arg2(line)),
+        get_prefix(get_arg3(line)), get_nid(get_arg3(line)));
     w = w + dprintf(output_fd, ")");
   } else {
     print_nid(nid, line);
@@ -3917,61 +4030,57 @@ uint64_t print_constant(uint64_t nid, uint64_t* line) {
 uint64_t print_input(uint64_t nid, uint64_t* line) {
   char* op;
   char* type;
+  uint64_t* value_nid;
   op = get_op(line);
   type = PREFIX_INPUT;
   if (printing_unrolled_model) {
     if (op == OP_STATE) {
       if (get_symbolic(line) == SYMBOLIC)
-        // state is uninitialized
+        // replace uninitialized state variable with input
         op = OP_INPUT;
-      else
+      else {
         // assert: get_symbolic(line) != NONSYMBOLIC
-        if (is_bitvector(get_sid(line))) {
+        value_nid = get_arg2(get_symbolic(line));
+        if (is_array(get_sid(line)) * is_bitvector(get_sid(value_nid)) > 0)
+          // assert: get_op(get_symbolic(line)) == OP_INIT
+          type = PREFIX_CONST; // initializing array with bitvector constant (zero)
+        else {
+          // initializing (init) or assigning (next)
+          // bitvector with bitvector constant or
+          // array with (non-zero) bitvector constants
           if (get_op(get_symbolic(line)) == OP_INIT) {
-            nid = print_line_once(nid, get_arg2(get_symbolic(line)));
-            w = w + dprintf(output_fd, "\n");
+            nid = print_line_once(nid, value_nid);
+            if (printing_comments)
+              w = w + dprintf(output_fd, "; %s done\n", get_comment(get_symbolic(line)));
           } // else: assert: get_op(get_symbolic(line)) == OP_NEXT
-          set_nid(line, get_nid(get_arg2(get_symbolic(line))));
-          set_prefix(line, get_prefix(get_arg2(get_symbolic(line))));
-          return nid;
-        } else {
-          // assert: array
-          if (is_bitvector(get_sid(get_arg2(get_symbolic(line))))) {
-            // assert: get_op(get_symbolic(line)) == OP_INIT
-            if (printing_smt) {
-              nid = print_line_once(nid, get_arg2(get_symbolic(line)));
-              type = PREFIX_CONST;
-            }
-            // TODO: handle BTOR2 zeroed arrays here
-            op = OP_INPUT;
-          } else {
-            if (get_op(get_symbolic(line)) == OP_INIT) {
-              nid = print_line_once(nid, get_arg2(get_symbolic(line)));
-              w = w + dprintf(output_fd, "\n");
-            } // else: assert: get_op(get_symbolic(line)) == OP_NEXT
-            set_nid(line, get_nid(get_arg2(get_symbolic(line))));
-            set_prefix(line, get_prefix(get_arg2(get_symbolic(line))));
-            return nid;
-          }
+          set_nid(line, get_nid(value_nid));
+          set_prefix(line, get_prefix(value_nid));
+          return nid - 1; // nid is not used
         }
+      }
     }
   }
   nid = print_line_once(nid, get_sid(line));
-  if (printing_smt) {
+  if (printing_smt)
     declare_fun(line, nid, type);
-    print_comment(line);
-    if (type == PREFIX_CONST)
-      w = w + dprintf(output_fd, "(assert (= %s%lu ((as const %s%lu) %s%lu)))\n\n",
-        get_prefix(line),
-        get_nid(line),
-        get_prefix(get_sid(line)),
-        get_nid(get_sid(line)),
-        get_prefix(get_arg2(get_symbolic(line))),
-        get_nid(get_arg2(get_symbolic(line))));
-  } else {
+  else {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %s", op, get_nid(get_sid(line)), (char*) get_arg1(line));
-    print_comment(line);
+  }
+  print_comment(line);
+  if (type == PREFIX_CONST) {
+    // initializing array with bitvector constant (zero)
+    nid = print_line_once(nid + 1, value_nid);
+    if (printing_smt) {
+      w = w + dprintf(output_fd, "(assert (= %s%lu ((as const %s%lu) %s%lu)))",
+        get_prefix(line), get_nid(line),
+        get_prefix(get_sid(line)), get_nid(get_sid(line)),
+        get_prefix(value_nid), get_nid(value_nid));
+      nid = nid - 1; // nid is not used
+    } else
+      w = w + dprintf(output_fd, "%lu %s %lu %lu %lu",
+        nid, OP_INIT, get_nid(get_sid(line)), get_nid(line), get_nid(value_nid));
+    print_comment(get_symbolic(line));
   }
   return nid;
 }
@@ -3984,8 +4093,7 @@ uint64_t print_ext(uint64_t nid, uint64_t* line) {
     w = w + dprintf(output_fd, "((_ %s %lu) %s%lu))",
       get_smt_op(line),
       eval_ext_w(line),
-      get_prefix(get_arg1(line)),
-      get_nid(get_arg1(line)));
+      get_prefix(get_arg1(line)), get_nid(get_arg1(line)));
   } else {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %lu %lu",
@@ -4004,8 +4112,7 @@ uint64_t print_slice(uint64_t nid, uint64_t* line) {
       get_smt_op(line),
       eval_slice_u(line),
       eval_slice_l(line),
-      get_prefix(get_arg1(line)),
-      get_nid(get_arg1(line)));
+      get_prefix(get_arg1(line)), get_nid(get_arg1(line)));
   } else {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %lu %lu %lu",
@@ -4046,10 +4153,8 @@ uint64_t print_binary_op(uint64_t nid, uint64_t* line) {
     else
       w = w + dprintf(output_fd, "(%s", get_smt_op(line));
     w = w + dprintf(output_fd, " %s%lu %s%lu))",
-      get_prefix(get_arg1(line)),
-      get_nid(get_arg1(line)),
-      get_prefix(get_arg2(line)),
-      get_nid(get_arg2(line)));
+      get_prefix(get_arg1(line)), get_nid(get_arg1(line)),
+      get_prefix(get_arg2(line)), get_nid(get_arg2(line)));
   } else {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %lu %lu",
@@ -4068,12 +4173,9 @@ uint64_t print_ternary_op(uint64_t nid, uint64_t* line) {
     define_fun(line, nid, PREFIX_EXP);
     w = w + dprintf(output_fd, "(%s %s%lu %s%lu %s%lu))",
       get_smt_op(line),
-      get_prefix(get_arg1(line)),
-      get_nid(get_arg1(line)),
-      get_prefix(get_arg2(line)),
-      get_nid(get_arg2(line)),
-      get_prefix(get_arg3(line)),
-      get_nid(get_arg3(line)));
+      get_prefix(get_arg1(line)), get_nid(get_arg1(line)),
+      get_prefix(get_arg2(line)), get_nid(get_arg2(line)),
+      get_prefix(get_arg3(line)), get_nid(get_arg3(line)));
   } else {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %lu %lu %lu",
@@ -4114,7 +4216,8 @@ uint64_t print_ite(uint64_t nid, uint64_t* line) {
         set_nid(line, get_nid(get_arg3(line)));
         set_prefix(line, get_prefix(get_arg3(line)));
       }
-      return nid;
+      if (printing_comments) w = w + dprintf(output_fd, "; %s checked\n", get_comment(line));
+      return nid - 1; // nid is not used
     }
   return print_ternary_op(nid, line);
 }
@@ -4126,13 +4229,14 @@ uint64_t print_constraint(uint64_t nid, uint64_t* line) {
     w = w + dprintf(output_fd, "(assert (= %s%lu true))", get_prefix(get_arg1(line)), get_nid(get_arg1(line)));
     print_comment(line);
     if (get_op(line) == OP_BAD) w = w + dprintf(output_fd, "(check-sat)\n(get-model)\n(pop 1)\n");
+    return nid - 1; // nid is not used
   } else {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %s", get_op(line), get_nid(get_arg1(line)), (char*) get_arg2(line));
-    if (printing_unrolled_model) w = w + dprintf(output_fd, "-%lu", current_step);
+    if (printing_unrolled_model) w = w + dprintf(output_fd, "-%lu", current_step - current_offset);
     print_comment(line);
+    return nid;
   }
-  return nid;
 }
 
 uint64_t print_propagated_constant(uint64_t nid, uint64_t* line) {
@@ -4148,7 +4252,7 @@ uint64_t print_propagated_constant(uint64_t nid, uint64_t* line) {
     print_nid(nid, line);
     w = w + dprintf(output_fd, " %s %lu %lu", OP_CONSTD, get_nid(get_sid(line)), get_state(line));
   }
-  if (printing_comments) w = w + dprintf(output_fd, " ; propagated state");
+  if (printing_comments) w = w + dprintf(output_fd, " ; %s propagated", get_comment(line));
   w = w + dprintf(output_fd, "\n");
   return nid;
 }
@@ -4418,15 +4522,26 @@ uint64_t eval_element_size(uint64_t* line) {
   exit(EXITCODE_SYSTEMERROR);
 }
 
-void fit_array_sorts(uint64_t* array_sid, uint64_t index, uint64_t value) {
+void fit_array_index_sort(uint64_t* array_sid, uint64_t index) {
   if (is_array(array_sid)) {
     fit_bitvec_sort(get_arg2(array_sid), index);
+
+    return;
+  }
+
+  printf("%s: non-array access @ 0x%lX index error\n", selfie_name, index);
+
+  exit(EXITCODE_SYSTEMERROR);
+}
+
+void fit_array_element_sort(uint64_t* array_sid, uint64_t value) {
+  if (is_array(array_sid)) {
     fit_bitvec_sort(get_arg3(array_sid), value);
 
     return;
   }
 
-  printf("%s: fit %lu @ 0x%lX non-array error\n", selfie_name, value, index);
+  printf("%s: non-array access with %lu value error\n", selfie_name, value);
 
   exit(EXITCODE_SYSTEMERROR);
 }
@@ -4453,16 +4568,21 @@ uint64_t* allocate_array(uint64_t* sid) {
 uint64_t read_or_write(uint64_t* state_nid, uint64_t index, uint64_t value, uint64_t read) {
   uint64_t* array;
 
-  fit_array_sorts(get_sid(state_nid), index, value);
+  fit_array_index_sort(get_sid(state_nid), index);
 
   array = (uint64_t*) get_state(state_nid);
 
   if (array != (uint64_t*) 0) {
-    if (read)
+    if (read) {
       value = *(array + index);
-    else
+
+      fit_array_element_sort(get_sid(state_nid), value);
+    } else {
+      fit_array_element_sort(get_sid(state_nid), value);
+
       // TODO: log writes and only apply with init and next
       *(array + index) = value;
+    }
 
     return value;
   }
@@ -4704,7 +4824,7 @@ uint64_t eval_input(uint64_t* line) {
     return get_state(line);
   }
 
-  printf("%s: unknown operator %s\n", selfie_name, op);
+  printf("%s: unknown model operator %s\n", selfie_name, op);
 
   exit(EXITCODE_SYSTEMERROR);
 }
@@ -5092,11 +5212,11 @@ uint64_t eval_binary_op(uint64_t* line) {
         match_sorts(get_sid(line), get_sid(left_nid), "arithmetic operator");
 
         if (op == OP_ADD)
-          set_state(line, left_value + right_value);
+          set_state(line, sign_shrink(left_value + right_value, size));
         else if (op == OP_SUB)
-          set_state(line, left_value - right_value);
+          set_state(line, sign_shrink(left_value - right_value, size));
         else if (op == OP_MUL)
-          set_state(line, left_value * right_value);
+          set_state(line, sign_shrink(left_value * right_value, size));
         else if (right_value != 0) {
           if (op == OP_UDIV)
             set_state(line, left_value / right_value);
@@ -5157,6 +5277,8 @@ uint64_t eval_binary_op(uint64_t* line) {
         }
       }
     }
+
+    fit_bitvec_sort(get_sid(line), get_state(line));
 
     propagate_symbolic_state(line, left_nid, right_nid, NONSYMBOLIC);
 
@@ -5259,8 +5381,8 @@ uint64_t eval_property(uint64_t core, uint64_t* line, uint64_t bad) {
         }
     } else {
       if (printing_unrolled_model)
-        if (next_step >= min_steps_to_bad_state) {
-          w = w + dprintf(output_fd, "; bad-start-%lu: %s\n\n", current_step, get_comment(line));
+        if (next_step - current_offset >= min_steps_to_bad_state) {
+          w = w + dprintf(output_fd, "; bad-start-%lu: %s\n\n", current_step - current_offset, get_comment(line));
           if (printing_explicit_constraints == 0)
             print_line_advancing_nid(line);
           else {
@@ -5277,7 +5399,7 @@ uint64_t eval_property(uint64_t core, uint64_t* line, uint64_t bad) {
             }
             print_line_advancing_nid(bad_nid);
           }
-          w = w + dprintf(output_fd, "\n; bad-end-%lu: %s\n\n", current_step, get_comment(line));
+          w = w + dprintf(output_fd, "\n; bad-end-%lu: %s\n\n", current_step - current_offset, get_comment(line));
         }
 
       return 0;
@@ -5298,7 +5420,7 @@ uint64_t eval_property(uint64_t core, uint64_t* line, uint64_t bad) {
         }
     } else {
       if (printing_unrolled_model) {
-        w = w + dprintf(output_fd, "; constraint-start-%lu: %s\n\n", current_step, get_comment(line));
+        w = w + dprintf(output_fd, "; constraint-start-%lu: %s\n\n", current_step - current_offset, get_comment(line));
         if (printing_explicit_constraints == 0)
           print_line_advancing_nid(line);
         else {
@@ -5311,7 +5433,7 @@ uint64_t eval_property(uint64_t core, uint64_t* line, uint64_t bad) {
           }
           print_line_advancing_nid(eval_good_nid);
         }
-        w = w + dprintf(output_fd, "\n; constraint-end-%lu: %s\n\n", current_step, get_comment(line));
+        w = w + dprintf(output_fd, "\n; constraint-end-%lu: %s\n\n", current_step - current_offset, get_comment(line));
       }
 
       return 0;
@@ -5329,9 +5451,30 @@ uint64_t eval_property_for(uint64_t core, uint64_t* lines, uint64_t bad) {
   return eval_property(core, get_for(core, lines), bad);
 }
 
+uint64_t* memcopy(uint64_t* destination, uint64_t* source, uint64_t bytes) {
+  uint64_t i;
+
+  // assert: bytes is multiple of sizeof(uint64_t)
+
+  bytes = bytes / sizeof(uint64_t);
+
+  i = 0;
+
+  while (i < bytes) {
+    *(destination + i) = *(source + i);
+
+    i = i + 1;
+  }
+
+  return destination;
+}
+
 void eval_init(uint64_t* line) {
   uint64_t* state_nid;
+  uint64_t* state_sid;
   uint64_t* value_nid;
+  uint64_t* source;
+  uint64_t* destination;
 
   if (get_op(line) == OP_INIT)
     if (current_step == INITIALIZED)
@@ -5339,20 +5482,23 @@ void eval_init(uint64_t* line) {
         if (get_step(line) == UNINITIALIZED) {
           state_nid = get_arg1(line);
 
+          state_sid = get_sid(state_nid);
+
           if (get_op(state_nid) == OP_STATE) {
             if (get_step(state_nid) == UNINITIALIZED) {
-              match_sorts(get_sid(line), get_sid(state_nid), "init state");
+              match_sorts(get_sid(line), state_sid, "init state");
 
               value_nid = get_arg2(line);
 
-              if (is_bitvector(get_sid(state_nid))) {
-                match_sorts(get_sid(state_nid), get_sid(value_nid), "init bitvector");
+              if (is_bitvector(state_sid)) {
+                match_sorts(state_sid, get_sid(value_nid), "init bitvector");
 
                 set_state(state_nid, eval_line(value_nid));
+                set_state(line, get_state(state_nid));
               } else {
                 // assert: sid of state line is ARRAY
                 if (is_bitvector(get_sid(value_nid))) {
-                  match_sorts(get_arg3(get_sid(state_nid)), get_sid(value_nid), "init array element");
+                  match_sorts(get_arg3(state_sid), get_sid(value_nid), "init array element");
 
                   if (eval_line(value_nid) != 0) {
                     printf("%s: init non-zero array element error\n", selfie_name);
@@ -5360,15 +5506,27 @@ void eval_init(uint64_t* line) {
                     exit(EXITCODE_SYSTEMERROR);
                   }
 
-                  set_state(state_nid, (uint64_t) allocate_array(get_sid(state_nid)));
+                  set_state(state_nid, (uint64_t) allocate_array(state_sid));
+                  set_state(line, (uint64_t) allocate_array(state_sid));
                 } else {
                   // assert: sid of value line is ARRAY
-                  match_sorts(get_sid(state_nid), get_sid(value_nid), "init array");
+                  match_sorts(state_sid, get_sid(value_nid), "init array");
 
                   value_nid = (uint64_t*) eval_line(value_nid);
 
                   if (get_state(state_nid) != get_state(value_nid)) {
                     set_state(state_nid, get_state(value_nid));
+                    set_state(line, get_state(state_nid));
+
+                    if (state_sid != SID_INPUT_BUFFER)
+                      if (state_sid != SID_CODE_STATE) {
+                        set_state(line, (uint64_t) allocate_array(state_sid));
+
+                        source      = (uint64_t*) get_state(state_nid);
+                        destination = (uint64_t*) get_state(line);
+
+                        memcopy(destination, source, two_to_the_power_of(eval_array_size(state_sid)) * sizeof(uint64_t));
+                      }
 
                     // TODO: reinitialize value state
                     set_state(value_nid, 0);
@@ -5384,7 +5542,6 @@ void eval_init(uint64_t* line) {
               set_symbolic(state_nid, line);
 
               set_step(state_nid, INITIALIZED);
-
               set_step(line, INITIALIZED);
 
               return;
@@ -5398,7 +5555,7 @@ void eval_init(uint64_t* line) {
         exit(EXITCODE_SYSTEMERROR);
       }
 
-  printf("%s: init error\n", selfie_name);
+  printf("%s: init error: %s\n", selfie_name, get_comment(line));
 
   exit(EXITCODE_SYSTEMERROR);
 }
@@ -5466,9 +5623,9 @@ uint64_t eval_next(uint64_t* line) {
 
                 if (state_nid != value_nid) {
                   if (printing_unrolled_model) {
-                    w = w + dprintf(output_fd, "; next-start-%lu: %s\n\n", current_step, get_comment(line));
+                    w = w + dprintf(output_fd, "; next-start-%lu: %s\n\n", current_step - current_offset, get_comment(line));
                     print_line_advancing_nid(value_nid);
-                    w = w + dprintf(output_fd, "\n; next-end-%lu: %s\n\n", current_step, get_comment(line));
+                    w = w + dprintf(output_fd, "\n; next-end-%lu: %s\n\n", current_step - current_offset, get_comment(line));
                   }
 
                   if (has_symbolic_state(value_nid))
@@ -5487,7 +5644,7 @@ uint64_t eval_next(uint64_t* line) {
         }
       }
 
-  printf("%s: next error\n", selfie_name);
+  printf("%s: next error: %s\n", selfie_name, get_comment(line));
 
   exit(EXITCODE_SYSTEMERROR);
 }
@@ -5527,7 +5684,7 @@ void apply_next(uint64_t* line) {
     return;
   }
 
-  printf("%s: apply error\n", selfie_name);
+  printf("%s: apply error: %s\n", selfie_name, get_comment(line));
 
   exit(EXITCODE_SYSTEMERROR);
 }
@@ -5539,24 +5696,6 @@ void apply_next_for(uint64_t core, uint64_t* lines) {
     apply_next(get_for(core, lines));
 }
 
-uint64_t* memcopy(uint64_t* destination, uint64_t* source, uint64_t bytes) {
-  uint64_t i;
-
-  // assert: bytes is multiple of sizeof(uint64_t)
-
-  bytes = bytes / sizeof(uint64_t);
-
-  i = 0;
-
-  while (i < bytes) {
-    *(destination + i) = *(source + i);
-
-    i = i + 1;
-  }
-
-  return destination;
-}
-
 void save_state(uint64_t* line) {
   uint64_t* state_nid;
   uint64_t* sid;
@@ -5564,6 +5703,7 @@ void save_state(uint64_t* line) {
   uint64_t* source;
   uint64_t* destination;
 
+  // assert: next line
   state_nid = get_arg1(line);
 
   sid   = get_sid(state_nid);
@@ -5601,6 +5741,7 @@ void restore_state(uint64_t* line) {
   uint64_t* sid;
   uint64_t current_state;
 
+  // assert: next line
   state_nid = get_arg1(line);
 
   sid = get_sid(state_nid);
@@ -5627,6 +5768,44 @@ void restore_state_for(uint64_t core, uint64_t* lines) {
     return;
   else
     restore_state(get_for(core, lines));
+}
+
+void reset_state(uint64_t* line) {
+  uint64_t* state_nid;
+  uint64_t* sid;
+  uint64_t state;
+  uint64_t* source;
+  uint64_t* destination;
+
+  // assert: init line
+  state_nid = get_arg1(line);
+
+  sid = get_sid(state_nid);
+
+  state = get_state(line);
+
+  if (is_bitvector(sid))
+    set_state(state_nid, state);
+  else if (sid != SID_INPUT_BUFFER)
+    if (sid != SID_CODE_STATE) {
+      // assert: array
+      source      = (uint64_t*) state;
+      destination = (uint64_t*) get_state(state_nid);
+
+      memcopy(destination, source, two_to_the_power_of(eval_array_size(sid)) * sizeof(uint64_t));
+    }
+
+  // state is only symbolic if the initial value is symbolic
+  set_symbolic(state_nid, line);
+
+  set_step(state_nid, next_step);
+}
+
+void reset_state_for(uint64_t core, uint64_t* lines) {
+  if (get_for(core, lines) == UNUSED)
+    return;
+  else
+    reset_state(get_for(core, lines));
 }
 
 // *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~
@@ -5697,6 +5876,7 @@ void print_interface_kernel() {
   print_line(NID_EXIT_SYSCALL_ID);
   print_line(NID_BRK_SYSCALL_ID);
   print_line(NID_OPENAT_SYSCALL_ID);
+  print_line(NID_OPEN_SYSCALL_ID);
   print_line(NID_READ_SYSCALL_ID);
   print_line(NID_WRITE_SYSCALL_ID);
 
@@ -5756,7 +5936,7 @@ void new_program_break(uint64_t core) {
       format_comment("core-%lu-program-break", core), "program break");
 
   init_program_break_nid = new_init(SID_VIRTUAL_ADDRESS, state_program_break_nid,
-    NID_HEAP_START, "initial program break is start of heap segment");
+    NID_HEAP_START, "initializing program break to start of heap segment");
 
   eval_init(init_program_break_nid);
 
@@ -5772,7 +5952,7 @@ void new_kernel_state(uint64_t core) {
     state_file_descriptor_nid = new_input(OP_STATE, SID_MACHINE_WORD,
       "file-descriptor", "file descriptor");
     init_file_descriptor_nid  = new_init(SID_MACHINE_WORD, state_file_descriptor_nid,
-      NID_MACHINE_WORD_0, "initial file descriptor is zero");
+      NID_MACHINE_WORD_0, "initializing file descriptor to zero");
 
     eval_init(init_file_descriptor_nid);
 
@@ -5780,9 +5960,11 @@ void new_kernel_state(uint64_t core) {
 
     state_input_buffer_nid = new_input(OP_STATE, SID_INPUT_BUFFER,
       "input-buffer", "uninitialized input buffer");
+    init_input_buffer_nid = new_init(SID_INPUT_BUFFER, state_input_buffer_nid,
+      NID_BYTE_0, "zeroed input buffer");
 
     // initialize only for emulator
-    eval_init(new_init(SID_INPUT_BUFFER, state_input_buffer_nid, NID_BYTE_0, "zeroed input buffer"));
+    eval_init(init_input_buffer_nid);
 
     // uninitialized state is made symbolic just for unrolling model
 
@@ -5793,7 +5975,7 @@ void new_kernel_state(uint64_t core) {
   state_readable_bytes_nid = new_input(OP_STATE, SID_MACHINE_WORD,
     format_comment("core-%lu-readable-bytes", core), "readable bytes");
   init_readable_bytes_nid  = new_init(SID_MACHINE_WORD, state_readable_bytes_nid,
-    NID_BYTES_TO_READ, "number of readable bytes");
+    NID_BYTES_TO_READ, "initializing number of readable bytes");
 
   eval_init(init_readable_bytes_nid);
 
@@ -5802,7 +5984,7 @@ void new_kernel_state(uint64_t core) {
   state_read_bytes_nid = new_input(OP_STATE, SID_MACHINE_WORD,
     format_comment("core-%lu-read-bytes", core), "bytes read in active read system call");
   init_read_bytes_nid  = new_init(SID_MACHINE_WORD, state_read_bytes_nid,
-    NID_MACHINE_WORD_0, "initially zero read bytes");
+    NID_MACHINE_WORD_0, "initializing read bytes to zero");
 
   eval_init(init_read_bytes_nid);
 
@@ -5903,49 +6085,18 @@ void new_register_file_state(uint64_t core) {
   next_zeroed_register_file_nid = UNUSED;
 
   if (number_of_binaries == 0) {
-    initial_register_file_nid = state_register_file_nid;
+    value_nid = cast_virtual_address_to_machine_word(
+      new_unary(OP_DEC, SID_VIRTUAL_ADDRESS, NID_STACK_END, "end of stack segment - 1"));
 
-    reg = 0;
+    initial_register_file_nid =
+      store_register_value(NID_SP, value_nid,
+        "write initial sp register value", state_register_file_nid);
 
-    while (reg < NUMBEROFREGISTERS) {
-      if (reg == REG_SP) {
-        value_nid = cast_virtual_address_to_machine_word(
-          new_unary(OP_DEC, SID_VIRTUAL_ADDRESS, NID_STACK_END, "end of stack segment - 1"));
-        reg_nid = NID_SP;
+    if (eval_line(load_register_value(NID_SP, "read initial sp register value",
+        initial_register_file_nid)) != eval_line(value_nid)) {
+      printf("%s: initial sp register value mismatch\n", selfie_name);
 
-        value = eval_line(value_nid);
-      } else if (printing_unrolled_model) {
-        if (printing_smt)
-          value_nid = UNUSED;
-        else {
-          // skipping registers other than sp unless printing unrolled model
-          value     = 0;
-          value_nid = new_constant(OP_CONSTH, SID_MACHINE_WORD,
-            value,
-            0,
-            format_comment("initial register value 0x%lX", value));
-          // for reuse creating register address exactly as above in register sorts
-          reg_nid = new_constant(OP_CONST, SID_REGISTER_ADDRESS,
-            reg,
-            5,
-            format_comment("%s", *(REGISTERS + reg)));
-        }
-      } else
-        value_nid = UNUSED;
-
-      if (value_nid != UNUSED) {
-        initial_register_file_nid =
-          store_register_value(reg_nid, value_nid,
-            "write initial register value", initial_register_file_nid);
-
-        if (eval_line(load_register_value(reg_nid, "read initial register value", initial_register_file_nid)) != value) {
-          printf("%s: initial register file value mismatch @ %s\n", selfie_name, get_register_name(reg));
-
-          exit(EXITCODE_SYSTEMERROR);
-        }
-      }
-
-      reg = reg + 1;
+      exit(EXITCODE_SYSTEMERROR);
     }
   } else {
     initial_register_file_nid = state_register_file_nid;
@@ -5955,7 +6106,7 @@ void new_register_file_state(uint64_t core) {
     while (reg < NUMBEROFREGISTERS) {
       value = *(get_regs(current_context) + reg);
 
-      if ((value != 0) + (printing_unrolled_model - printing_smt) > 0) {
+      if (value != 0) {
         // skipping zero as initial value unless printing unrolled model
         value_nid = new_constant(OP_CONSTH, SID_MACHINE_WORD,
           value,
@@ -6328,8 +6479,8 @@ void new_code_segment(uint64_t core) {
       else
         ir = 0;
 
-      if ((ir != 0) + (printing_unrolled_model - printing_smt) > 0) {
-        // skipping zero as instruction unless printing unrolled model
+      if (ir != 0) {
+        // skipping zero as instruction unless printing unrolled BTOR2 model
         laddr_nid = new_constant(OP_CONSTH, SID_VIRTUAL_ADDRESS,
           pc - code_start, number_of_hex_digits, format_comment("vaddr 0x%lX", pc));
 
@@ -6460,8 +6611,8 @@ void initialize_memory_segment(uint64_t core, uint64_t* state_segment_nid,
       // else: out-of-segment memory is zeroed
     // else: memory in a system with uninitialized code segment is zeroed for unrolling
 
-    if ((data != 0) + (printing_unrolled_model - printing_smt) > 0) {
-      // skipping zero as initial value unless printing unrolled model
+    if (data != 0) {
+      // skipping zero as initial value unless printing unrolled BTOR2 model
       laddr_nid = new_constant(OP_CONSTH, SID_VIRTUAL_ADDRESS,
         vaddr - segment_start, number_of_hex_digits, format_comment("vaddr 0x%lX", vaddr));
 
@@ -7246,27 +7397,22 @@ uint64_t* cast_virtual_address_to_machine_word(uint64_t* vaddr_nid) {
 }
 
 uint64_t* cast_machine_word_to_virtual_address(uint64_t* machine_word_nid) {
-  if (WORDSIZEINBITS > VIRTUAL_ADDRESS_SPACE)
+  if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS)
     return new_slice(SID_VIRTUAL_ADDRESS, machine_word_nid,
       VIRTUAL_ADDRESS_SPACE - 1, 0, "slice virtual address from machine word");
-  else if (WORDSIZEINBITS < VIRTUAL_ADDRESS_SPACE)
-    return new_ext(OP_UEXT, SID_VIRTUAL_ADDRESS,
-      machine_word_nid,
-      VIRTUAL_ADDRESS_SPACE - WORDSIZEINBITS,
-      "unsigned extension of machine word to virtual address");
   else
+    // assert: VIRTUAL_ADDRESS_SPACE == WORDSIZEINBITS
     return machine_word_nid;
 }
 
 uint64_t* is_machine_word_virtual_address(uint64_t* machine_word_nid) {
-  if (WORDSIZEINBITS > VIRTUAL_ADDRESS_SPACE)
-    return new_binary_boolean(OP_EQ,
+  if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS)
+    return new_binary_boolean(OP_ULTE,
       machine_word_nid,
-      cast_virtual_address_to_machine_word(
-        cast_machine_word_to_virtual_address(machine_word_nid)),
+      NID_HIGHEST_VIRTUAL_ADDRESS,
       "is machine word virtual address?");
   else
-    return NID_TRUE;
+    return UNUSED;
 }
 
 uint64_t* load_byte_from_segment(uint64_t* vaddr_nid, uint64_t* segment_nid) {
@@ -7410,7 +7556,7 @@ uint64_t* store_double_word_if_in_segment(uint64_t* maddr_nid, uint64_t* word_ni
 }
 
 uint64_t* does_machine_word_work_as_virtual_address(uint64_t* machine_word_nid, uint64_t* property_nid) {
-  if (WORDSIZEINBITS > VIRTUAL_ADDRESS_SPACE)
+  if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS)
     return new_binary_boolean(OP_AND,
       is_machine_word_virtual_address(machine_word_nid),
       property_nid,
@@ -7769,7 +7915,7 @@ uint64_t* decode_lui(uint64_t* sid, uint64_t* ir_nid,
 uint64_t* decode_auipc(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* auipc_nid, char* comment,
   uint64_t* other_opcode_nid) {
-  if (RISCU)
+  if (RISCUONLY)
     return other_opcode_nid;
 
   return decode_opcode(sid, ir_nid,
@@ -7914,7 +8060,7 @@ uint64_t* decode_imm(uint64_t* sid, uint64_t* ir_nid,
     funct_sra_nid     = NID_F7_SUB_SRA;
   }
 
-  if (RISCU)
+  if (RISCUONLY)
     return decode_opcode(sid, ir_nid,
       NID_OP_IMM, "IMM?",
       decode_funct3(sid, ir_nid,
@@ -7999,7 +8145,7 @@ uint64_t* decode_op(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* addw_nid, uint64_t* subw_nid,
   uint64_t* sllw_nid, uint64_t* srlw_nid, uint64_t* sraw_nid, char* comment,
   uint64_t* no_funct3_nid, uint64_t* RV32M_nid, uint64_t* RV64M_nid, uint64_t* other_opcode_nid) {
-  if (RISCU)
+  if (RISCUONLY)
     return decode_opcode(sid, ir_nid,
       NID_OP_OP, "OP?",
       decode_funct7(sid, ir_nid,
@@ -8074,7 +8220,7 @@ uint64_t* decode_RV32M(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* mul_nid, uint64_t* mulh_nid, uint64_t* mulhsu_nid, uint64_t* mulhu_nid,
   uint64_t* div_nid, uint64_t* divu_nid, uint64_t* rem_nid, uint64_t* remu_nid, char* comment,
   uint64_t* no_funct_nid) {
-  if (RISCU)
+  if (RISCUONLY)
     return decode_funct7(sid, ir_nid,
       NID_F7_MUL_DIV_REM, "MUL or DIVU or REMU?",
       decode_funct3(sid, ir_nid,
@@ -8128,7 +8274,7 @@ uint64_t* decode_RV64M(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* mulw_nid,
   uint64_t* divw_nid, uint64_t* divuw_nid, uint64_t* remw_nid, uint64_t* remuw_nid, char* comment,
   uint64_t* no_funct_nid) {
-  if (RISCU)
+  if (RISCUONLY)
     return no_funct_nid;
 
   if (RV64M)
@@ -8160,8 +8306,8 @@ uint64_t* is_division_remainder_by_zero(uint64_t* ir_nid, uint64_t* register_fil
   uint64_t* RV64M_nid;
   uint64_t* RV32M_nid;
 
-  if (RISCU + RV32M + RV64M) {
-    if (RISCU)
+  if (RISCUONLY + RV32M + RV64M) {
+    if (RISCUONLY)
       RV32M_nid = decode_opcode(SID_BOOLEAN, ir_nid,
         NID_OP_OP, "OP?",
         decode_RV32M(SID_BOOLEAN, ir_nid,
@@ -8220,7 +8366,7 @@ uint64_t* is_signed_division_remainder_overflow(uint64_t* ir_nid, uint64_t* regi
   uint64_t* RV64M_nid;
   uint64_t* RV32M_nid;
 
-  if (RISCU == 0)
+  if (RISCUONLY == 0)
     if (RV32M + RV64M) {
       rs1_value_nid = load_register_value(get_instruction_rs1(ir_nid), "rs1 value", register_file_nid);
       rs2_value_nid = load_register_value(get_instruction_rs2(ir_nid), "rs2 value", register_file_nid);
@@ -8288,7 +8434,7 @@ uint64_t* decode_load_RV64I(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* ld_nid, uint64_t* lwu_nid, char* comment,
   uint64_t* no_funct3_nid) {
   if (IS64BITTARGET)
-    if (RISCU)
+    if (RISCUONLY)
       return decode_funct3(sid, ir_nid,
         NID_F3_LD, "LD?",
         ld_nid, format_comment("ld %s", (uint64_t) comment),
@@ -8311,7 +8457,7 @@ uint64_t* decode_load(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* lh_nid, uint64_t* lhu_nid,
   uint64_t* lb_nid, uint64_t* lbu_nid, char* comment,
   uint64_t* no_funct3_nid, uint64_t* other_opcode_nid) {
-  if (RISCU) {
+  if (RISCUONLY) {
     if (IS64BITTARGET)
       return decode_opcode(sid, ir_nid,
         NID_OP_LOAD, "LOAD?",
@@ -8371,7 +8517,7 @@ uint64_t* decode_store(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* sd_nid,
   uint64_t* sw_nid, uint64_t* sh_nid, uint64_t* sb_nid, char* comment,
   uint64_t* no_funct3_nid, uint64_t* other_opcode_nid) {
-  if (RISCU) {
+  if (RISCUONLY) {
     if (IS64BITTARGET)
       return decode_opcode(sid, ir_nid,
         NID_OP_STORE, "STORE?",
@@ -8414,7 +8560,7 @@ uint64_t* decode_branch(uint64_t* sid, uint64_t* ir_nid,
   uint64_t* blt_nid, uint64_t* bge_nid,
   uint64_t* bltu_nid, uint64_t* bgeu_nid, char* comment,
   uint64_t* no_funct3_nid, uint64_t* other_opcode_nid) {
-  if (RISCU)
+  if (RISCUONLY)
     return decode_opcode(sid, ir_nid,
       NID_OP_BRANCH, "BRANCH?",
       decode_funct3(sid, ir_nid,
@@ -8862,6 +9008,22 @@ uint64_t* load_data_flow(uint64_t* ir_nid, uint64_t* register_file_nid,
     other_data_flow_nid);
 }
 
+uint64_t* load_valid_address(uint64_t* ir_nid, uint64_t* register_file_nid) {
+  uint64_t* valid_nid;
+
+  if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS) {
+    valid_nid = is_machine_word_virtual_address(
+      get_rs1_value_plus_I_immediate(ir_nid, register_file_nid));
+
+    return decode_load(SID_BOOLEAN, ir_nid,
+      valid_nid, valid_nid, valid_nid, valid_nid, valid_nid, valid_nid, valid_nid,
+      "valid-address",
+      NID_TRUE,
+      NID_TRUE);
+  } else
+    return UNUSED;
+}
+
 uint64_t* load_no_seg_faults(uint64_t* ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid) {
   uint64_t* maddr_nid;
@@ -8994,6 +9156,22 @@ uint64_t* store_memory_data_flow(uint64_t* ir_nid, uint64_t* register_file_nid,
     "memory data flow",
     segment_nid,
     other_data_flow_nid);
+}
+
+uint64_t* store_valid_address(uint64_t* ir_nid, uint64_t* register_file_nid) {
+  uint64_t* valid_nid;
+
+  if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS) {
+    valid_nid = is_machine_word_virtual_address(
+      get_rs1_value_plus_S_immediate(ir_nid, register_file_nid));
+
+    return decode_store(SID_BOOLEAN, ir_nid,
+      valid_nid, valid_nid, valid_nid, valid_nid,
+      "valid-address",
+      NID_TRUE,
+      NID_TRUE);
+  } else
+    return UNUSED;
 }
 
 uint64_t* store_no_seg_faults(uint64_t* ir_nid, uint64_t* register_file_nid,
@@ -10017,6 +10195,28 @@ uint64_t* decode_compressed_load_with_opcode(uint64_t* sid, uint64_t* c_ir_nid,
       no_opcode_nid));
 }
 
+uint64_t* compressed_load_valid_address(uint64_t* c_ir_nid, uint64_t* register_file_nid) {
+  if (RVC)
+    if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS)
+      return new_binary_boolean(OP_IMPLIES,
+        is_compressed_instruction(c_ir_nid),
+        decode_compressed_load_with_opcode(SID_BOOLEAN, c_ir_nid,
+          is_machine_word_virtual_address(
+            get_sp_value_plus_CI64_offset(c_ir_nid, register_file_nid)),
+          is_machine_word_virtual_address(
+            get_sp_value_plus_CI32_offset(c_ir_nid, register_file_nid)),
+          is_machine_word_virtual_address(
+            get_rs1_shift_value_plus_CL64_offset(c_ir_nid, register_file_nid)),
+          is_machine_word_virtual_address(
+            get_rs1_shift_value_plus_CL32_offset(c_ir_nid, register_file_nid)),
+          "valid-address",
+          NID_TRUE,
+          NID_TRUE),
+        "valid compressed load address");
+
+  return UNUSED;
+}
+
 uint64_t* compressed_load_no_seg_faults(uint64_t* c_ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid) {
   if (RVC)
@@ -10242,6 +10442,27 @@ uint64_t* get_rs1_shift_value_plus_CS64_offset(uint64_t* c_ir_nid, uint64_t* reg
     "rs1' value plus CS64-offset");
 }
 
+uint64_t* compressed_store_valid_address(uint64_t* c_ir_nid, uint64_t* register_file_nid) {
+  if (RVC)
+    if (VIRTUAL_ADDRESS_SPACE < WORDSIZEINBITS)
+      return new_binary_boolean(OP_IMPLIES,
+        is_compressed_instruction(c_ir_nid),
+        decode_compressed_memory_data_flow(SID_BOOLEAN, c_ir_nid,
+          is_machine_word_virtual_address(
+            get_sp_value_plus_CSS64_offset(c_ir_nid, register_file_nid)),
+          is_machine_word_virtual_address(
+            get_sp_value_plus_CSS32_offset(c_ir_nid, register_file_nid)),
+          is_machine_word_virtual_address(
+            get_rs1_shift_value_plus_CS64_offset(c_ir_nid, register_file_nid)),
+          is_machine_word_virtual_address(
+            get_rs1_shift_value_plus_CS32_offset(c_ir_nid, register_file_nid)),
+          "valid-address",
+          NID_TRUE),
+        "valid compressed store address");
+
+  return UNUSED;
+}
+
 uint64_t* compressed_store_no_seg_faults(uint64_t* c_ir_nid, uint64_t* register_file_nid,
   uint64_t* data_segment_nid, uint64_t* heap_segment_nid, uint64_t* stack_segment_nid) {
   if (RVC)
@@ -10262,7 +10483,7 @@ uint64_t* compressed_store_no_seg_faults(uint64_t* c_ir_nid, uint64_t* register_
           data_segment_nid, heap_segment_nid, stack_segment_nid),
         "no-seg-faults",
         NID_TRUE),
-      "no compressed store and other store segmentation faults");
+      "no compressed store segmentation faults");
   else
     return UNUSED;
 }
@@ -10451,7 +10672,7 @@ void new_core_state(uint64_t core) {
 
   set_for(core, state_pc_nids, state_pc_nid);
 
-  init_pc_nid = new_init(SID_MACHINE_WORD, state_pc_nid, initial_pc_nid, "initial value of pc");
+  init_pc_nid = new_init(SID_MACHINE_WORD, state_pc_nid, initial_pc_nid, "initializing pc");
 
   eval_init(init_pc_nid);
 
@@ -10511,7 +10732,7 @@ void kernel_combinational(uint64_t core, uint64_t* pc_nid, uint64_t* ir_nid,
 
   uint64_t* exit_syscall_nid;
   uint64_t* brk_syscall_nid;
-  uint64_t* openat_syscall_nid;
+  uint64_t* open_at_syscall_nid;
 
   uint64_t* read_syscall_nid;
   uint64_t* active_read_nid;
@@ -10537,9 +10758,12 @@ void kernel_combinational(uint64_t core, uint64_t* pc_nid, uint64_t* ir_nid,
 
   a7_value_nid = load_register_value(NID_A7, "a7 value", register_file_nid);
 
-  exit_syscall_nid   = new_binary_boolean(OP_EQ, a7_value_nid, NID_EXIT_SYSCALL_ID, "a7 == exit syscall ID?");
-  brk_syscall_nid    = new_binary_boolean(OP_EQ, a7_value_nid, NID_BRK_SYSCALL_ID, "a7 == brk syscall ID?");
-  openat_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 == openat syscall ID?");
+  exit_syscall_nid    = new_binary_boolean(OP_EQ, a7_value_nid, NID_EXIT_SYSCALL_ID, "a7 == exit syscall ID?");
+  brk_syscall_nid     = new_binary_boolean(OP_EQ, a7_value_nid, NID_BRK_SYSCALL_ID, "a7 == brk syscall ID?");
+  open_at_syscall_nid = new_binary_boolean(OP_OR,
+    new_binary_boolean(OP_EQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 == openat syscall ID?"),
+    new_binary_boolean(OP_EQ, a7_value_nid, NID_OPEN_SYSCALL_ID, "a7 == open syscall ID?"),
+    "a7 == openat or open syscall ID?");
 
   read_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_READ_SYSCALL_ID, "a7 == read syscall ID?");
   active_read_nid  = new_binary_boolean(OP_AND, active_ecall_nid, read_syscall_nid, "active read system call");
@@ -10676,7 +10900,7 @@ void kernel_combinational(uint64_t core, uint64_t* pc_nid, uint64_t* ir_nid,
         "store new program break in a0",
         register_file_nid),
       new_ternary(OP_ITE, SID_REGISTER_STATE,
-        openat_syscall_nid,
+        open_at_syscall_nid,
         store_register_value(
           NID_A0,
           eval_file_descriptor_nid,
@@ -10754,7 +10978,7 @@ void kernel_sequential(uint64_t core,
   uint64_t* brk_syscall_nid;
   uint64_t* active_brk_nid;
 
-  uint64_t* openat_syscall_nid;
+  uint64_t* open_at_syscall_nid;
   uint64_t* active_openat_nid;
 
   uint64_t* read_syscall_nid;
@@ -10769,8 +10993,11 @@ void kernel_sequential(uint64_t core,
   brk_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_BRK_SYSCALL_ID, "a7 == brk syscall ID?");
   active_brk_nid  = new_binary_boolean(OP_AND, active_ecall_nid, brk_syscall_nid, "active brk system call");
 
-  openat_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 == openat syscall ID?");
-  active_openat_nid  = new_binary_boolean(OP_AND, active_ecall_nid, openat_syscall_nid, "active openat system call");
+  open_at_syscall_nid = new_binary_boolean(OP_OR,
+    new_binary_boolean(OP_EQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 == openat syscall ID?"),
+    new_binary_boolean(OP_EQ, a7_value_nid, NID_OPEN_SYSCALL_ID, "a7 == open syscall ID?"),
+    "a7 == openat or open syscall ID?");
+  active_openat_nid = new_binary_boolean(OP_AND, active_ecall_nid, open_at_syscall_nid, "active openat or open system call");
 
   read_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_READ_SYSCALL_ID, "a7 == read syscall ID?");
   active_read_nid  = new_binary_boolean(OP_AND, active_ecall_nid, read_syscall_nid, "active read system call");
@@ -10852,7 +11079,7 @@ void kernel_properties(uint64_t core, uint64_t* ir_nid, uint64_t* read_bytes_nid
   uint64_t* brk_syscall_nid;
   uint64_t* active_brk_nid;
 
-  uint64_t* openat_syscall_nid;
+  uint64_t* open_at_syscall_nid;
   uint64_t* active_openat_nid;
 
   uint64_t* read_syscall_nid;
@@ -10879,8 +11106,11 @@ void kernel_properties(uint64_t core, uint64_t* ir_nid, uint64_t* read_bytes_nid
   brk_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_BRK_SYSCALL_ID, "a7 == brk syscall ID?");
   active_brk_nid  = new_binary_boolean(OP_AND, active_ecall_nid, brk_syscall_nid, "active brk system call");
 
-  openat_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 == openat syscall ID?");
-  active_openat_nid  = new_binary_boolean(OP_AND, active_ecall_nid, openat_syscall_nid, "active openat system call");
+  open_at_syscall_nid = new_binary_boolean(OP_OR,
+    new_binary_boolean(OP_EQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 == openat syscall ID?"),
+    new_binary_boolean(OP_EQ, a7_value_nid, NID_OPEN_SYSCALL_ID, "a7 == open syscall ID?"),
+    "a7 == openat or open syscall ID?");
+  active_openat_nid = new_binary_boolean(OP_AND, active_ecall_nid, open_at_syscall_nid, "active openat or open system call");
 
   read_syscall_nid = new_binary_boolean(OP_EQ, a7_value_nid, NID_READ_SYSCALL_ID, "a7 == read syscall ID?");
   active_read_nid  = new_binary_boolean(OP_AND, active_ecall_nid, read_syscall_nid, "active read system call");
@@ -10897,23 +11127,23 @@ void kernel_properties(uint64_t core, uint64_t* ir_nid, uint64_t* read_bytes_nid
   // kernel properties
 
   set_for(core, prop_is_syscall_id_known_nids, state_property(core,
-    UNUSED,
-    new_binary_boolean(OP_AND,
+    new_binary_boolean(OP_IMPLIES,
       active_ecall_nid,
-      new_binary_boolean(OP_AND,
-        new_binary_boolean(OP_NEQ, a7_value_nid, NID_EXIT_SYSCALL_ID, "a7 != exit syscall ID?"),
-        new_binary_boolean(OP_AND,
-          new_binary_boolean(OP_NEQ, a7_value_nid, NID_BRK_SYSCALL_ID, "a7 != brk syscall ID?"),
-          new_binary_boolean(OP_AND,
-            new_binary_boolean(OP_NEQ, a7_value_nid, NID_OPENAT_SYSCALL_ID, "a7 != openat syscall ID?"),
-            new_binary_boolean(OP_AND,
-              new_binary_boolean(OP_NEQ, a7_value_nid, NID_READ_SYSCALL_ID, "a7 != read syscall ID?"),
-              new_binary_boolean(OP_NEQ, a7_value_nid, NID_WRITE_SYSCALL_ID, "a7 != write syscall ID?"),
-              "a7 != read or write syscall ID"),
-            "a7 != openat or read or write syscall ID"),
-          "a7 != brk or openat or read or write syscall ID"),
-        "a7 != exit or brk or openat or read or write syscall ID"),
-      "active ecall and a7 != known syscall ID"),
+      new_binary_boolean(OP_OR,
+        exit_syscall_nid,
+        new_binary_boolean(OP_OR,
+          brk_syscall_nid,
+          new_binary_boolean(OP_OR,
+            open_at_syscall_nid,
+            new_binary_boolean(OP_OR,
+              read_syscall_nid,
+              write_syscall_nid,
+              "a7 == read or write syscall ID"),
+            "a7 == openat or open or read or write syscall ID"),
+          "a7 == brk or openat or open or read or write syscall ID"),
+        "a7 == exit or brk or openat or open or read or write syscall ID"),
+      "active ecall implies a7 == known syscall ID"),
+    UNUSED,
     format_comment("core-%lu-unknown-syscall-ID", core),
     format_comment("core-%lu unknown syscall ID", core)));
 
@@ -11128,8 +11358,7 @@ void rotor_combinational(uint64_t core, uint64_t* pc_nid,
     core_register_data_flow(pc_nid, eval_ir_nid,
       register_file_nid, data_segment_nid, heap_segment_nid, stack_segment_nid);
 
-  set_for(core, eval_instruction_register_data_flow_nids,
-    instruction_register_data_flow_nid);
+  set_for(core, eval_instruction_register_data_flow_nids, instruction_register_data_flow_nid);
 
   // compressed and uncompressed instruction register data flow
 
@@ -11138,8 +11367,7 @@ void rotor_combinational(uint64_t core, uint64_t* pc_nid,
       register_file_nid, data_segment_nid, heap_segment_nid, stack_segment_nid,
       instruction_register_data_flow_nid);
 
-  set_for(core, eval_non_kernel_register_data_flow_nids,
-    eval_non_kernel_register_data_flow_nid);
+  set_for(core, eval_non_kernel_register_data_flow_nids, eval_non_kernel_register_data_flow_nid);
 
   // instruction data segment data flow
 
@@ -11371,7 +11599,13 @@ void rotor_properties(uint64_t core, uint64_t* ir_nid, uint64_t* c_ir_nid,
     format_comment("core-%lu-known-instructions", core),
     format_comment("core-%lu known instructions", core)));
 
-  set_for(core, prop_next_fetch_unaligned_nids, state_property(core,
+  set_for(core, prop_next_fetch_invalid_address_nids, state_property(core,
+    is_machine_word_virtual_address(control_flow_nid),
+    UNUSED,
+    format_comment("core-%lu-fetch-invalid-address", core),
+    format_comment("core-%lu imminent fetch at invalid address", core)));
+
+  set_for(core, prop_next_fetch_unaligned_address_nids, state_property(core,
     new_binary_boolean(OP_EQ,
       new_binary(OP_AND, SID_MACHINE_WORD,
         control_flow_nid,
@@ -11405,7 +11639,44 @@ void rotor_properties(uint64_t core, uint64_t* ir_nid, uint64_t* c_ir_nid,
       format_comment("core-%lu-signed-division-overflow", core),
       format_comment("core-%lu signed division overflow", core)));
 
-  // segmentation faults in main memory
+  // optional invalid address checks in main memory
+
+  if (check_invalid_addresses) {
+    set_for(core, prop_load_invalid_address_nids, state_property(core,
+      load_valid_address(ir_nid, register_file_nid),
+      UNUSED,
+      format_comment("core-%lu-load-invalid-address", core),
+      format_comment("core-%lu load at invalid address", core)));
+
+    set_for(core, prop_store_invalid_address_nids, state_property(core,
+      store_valid_address(ir_nid, register_file_nid),
+      UNUSED,
+      format_comment("core-%lu-store-invalid-address", core),
+      format_comment("core-%lu store at invalid address", core)));
+
+    set_for(core, prop_compressed_load_invalid_address_nids, state_property(core,
+      compressed_load_valid_address(c_ir_nid, register_file_nid),
+      UNUSED,
+      format_comment("core-%lu-compressed-load-invalid-address", core),
+      format_comment("core-%lu compressed load at invalid address", core)));
+
+    set_for(core, prop_compressed_store_invalid_address_nids, state_property(core,
+      compressed_store_valid_address(c_ir_nid, register_file_nid),
+      UNUSED,
+      format_comment("core-%lu-compressed-store-invalid-address", core),
+      format_comment("core-%lu compressed store at invalid address", core)));
+
+    // TODO: check stack pointer invalid address earlier upon sp update
+
+    set_for(core, prop_stack_pointer_invalid_address_nids, state_property(core,
+      is_machine_word_virtual_address(
+        load_register_value(NID_SP, "sp value", register_file_nid)),
+      UNUSED,
+      format_comment("core-%lu-stack-pointer-invalid-address", core),
+      format_comment("core-%lu stack pointer invalid address", core)));
+  }
+
+  // optional segmentation fault checks in main memory
 
   if (check_seg_faults) {
     set_for(core, prop_load_seg_faulting_nids, state_property(core,
@@ -11438,13 +11709,13 @@ void rotor_properties(uint64_t core, uint64_t* ir_nid, uint64_t* c_ir_nid,
 
     // TODO: check stack pointer segfault earlier upon sp update
 
-    set_for(core, prop_stack_seg_faulting_nids, state_property(core,
+    set_for(core, prop_stack_pointer_seg_faulting_nids, state_property(core,
       is_address_in_machine_word_in_segment(
         load_register_value(NID_SP, "sp value", register_file_nid),
         stack_segment_nid),
       UNUSED,
-      format_comment("core-%lu-stack-seg-fault", core),
-      format_comment("core-%lu stack segmentation fault", core)));
+      format_comment("core-%lu-stack-pointer-seg-fault", core),
+      format_comment("core-%lu stack pointer segmentation fault", core)));
   }
 }
 
@@ -11515,10 +11786,23 @@ void load_binary(uint64_t binary) {
 void model_rotor() {
   uint64_t core;
 
+  if (number_of_binaries > 0)
+    model_name = (char*) get_for(0, binary_names);
+  else if (IS64BITTARGET)
+    model_name = "64-bit-riscv-machine.m";
+  else
+    model_name = "32-bit-riscv-machine.m";
+
   number_of_lines = 0;
 
   if (number_of_binaries > 0)
     init_memory(number_of_binaries);
+
+  // modeling default is full RISC-V
+  if (RISCUONLY)
+    RISCUONLY = riscu_only;
+  else if (number_of_binaries == 0)
+    RISCUONLY = riscu_only;
 
   init_model();
 
@@ -11614,13 +11898,6 @@ void open_model_file() {
 
   uint64_t i;
 
-  if (number_of_binaries > 0)
-    model_name = (char*) get_for(0, binary_names);
-  else if (IS64BITTARGET)
-    model_name = "64-bit-riscv-machine.m";
-  else
-    model_name = "32-bit-riscv-machine.m";
-
   if (number_of_binaries == number_of_cores)
     suffix = "-rotorized";
   else
@@ -11656,12 +11933,29 @@ void open_model_file() {
   output_name = model_name;
   output_fd   = model_fd;
 
-  w = dprintf(output_fd, "; %s\n\n; ", SELFIE_URL);
+  w = dprintf(output_fd, "; %s\n\n;", SELFIE_URL);
+  while (rotor_argc > 0) {
+    w = w + dprintf(output_fd, " %s", *rotor_argv);
+    rotor_argc = rotor_argc - 1;
+    rotor_argv = rotor_argv + 1;
+  }
+  w = w + dprintf(output_fd, "\n\n; generated ");
   if (printing_smt) w = w + dprintf(output_fd, "SMT-LIB"); else w = w + dprintf(output_fd, "BTOR2");
-  w = w + dprintf(output_fd, " file %s generated by %s\n\n", model_name, selfie_name);
+  w = w + dprintf(output_fd, " file %s\n\n", model_name);
+
   if (printing_unrolled_model)
-    w = w + dprintf(output_fd, "; unrolled with %s %lu %s %lu\n\n",
+    w = w + dprintf(output_fd, "; with %s %lu %s %lu\n\n",
       min_unroll_model_option, min_steps_to_bad_state - 1, max_unroll_model_option, max_steps_to_bad_state - 1);
+
+  if (printing_comments)
+    w = w + dprintf(output_fd, "; printing comments\n");
+  else
+    w = w + dprintf(output_fd, "; with %s\n", printing_comments_option);
+  if (printing_propagated_constants)
+    w = w + dprintf(output_fd, "; printing propagated constants\n\n");
+  else
+    w = w + dprintf(output_fd, "; with %s\n\n", printing_propagated_constants_option);
+
   if (check_bad_exit_code == 0)
     w = w + dprintf(output_fd, "; with %s\n", bad_exit_code_check_option);
   if (check_good_exit_code)
@@ -11672,6 +11966,8 @@ void open_model_file() {
     w = w + dprintf(output_fd, "; with %s\n", division_by_zero_check_option);
   if (check_division_overflow == 0)
     w = w + dprintf(output_fd, "; with %s\n", division_overflow_check_option);
+  if (check_invalid_addresses == 0)
+    w = w + dprintf(output_fd, "; with %s\n", invalid_addresses_check_option);
   if (check_seg_faults == 0)
     w = w + dprintf(output_fd, "; with %s\n", seg_faults_check_option);
   w = w
@@ -11687,14 +11983,18 @@ void open_model_file() {
         heap_allowance_option, heap_allowance, heap_initial_size)
     + dprintf(output_fd, "; with %s %lu (core-0 %lu bytes initial stack size)\n\n",
         stack_allowance_option, stack_allowance, stack_initial_size);
-  if (printing_comments)
-    w = w + dprintf(output_fd, "; printing comments\n");
-  else
-    w = w + dprintf(output_fd, "; with %s\n", printing_comments_option);
-  if (printing_propagated_constants)
-    w = w + dprintf(output_fd, "; printing propagated constants\n\n");
-  else
-    w = w + dprintf(output_fd, "; with %s\n\n", printing_propagated_constants_option);
+
+  if (RISCUONLY)
+    w = w + dprintf(output_fd, "; with %s\n\n", riscu_only_option);
+  else {
+    if (RVC == 0)
+      w = w + dprintf(output_fd, "; with %s\n", no_RVC_option);
+    if (RV64M + RV32M == 0)
+      w = w + dprintf(output_fd, "; with %s\n", no_RVM_option);
+    if ((RVC == 0) + (RV64M + RV32M == 0) > 0)
+      w = w + dprintf(output_fd, "\n");
+  }
+
   i = 0;
   while (i < number_of_binaries) {
     w = w
@@ -11748,8 +12048,9 @@ void print_model_for(uint64_t core) {
   print_break_comment_line_for(core, "decode compressed instruction", eval_compressed_instruction_ID_nids);
 
   print_break_comment_line_for(core, "instruction control flow", eval_instruction_control_flow_nids);
-  print_break_comment_line_for(core, "compressed and uncompressed instruction control flow",
-    eval_non_kernel_control_flow_nids);
+  if (RVC)
+    print_break_comment_line_for(core, "compressed and uncompressed instruction control flow",
+      eval_non_kernel_control_flow_nids);
 
   print_nobreak_comment_for(core, "update kernel state");
 
@@ -11764,30 +12065,34 @@ void print_model_for(uint64_t core) {
 
   print_break_comment_line_for(core, "instruction register data flow",
     eval_instruction_register_data_flow_nids);
-  print_break_comment_line_for(core, "compressed and uncompressed instruction register data flow",
-    eval_non_kernel_register_data_flow_nids);
+  if (RVC)
+    print_break_comment_line_for(core, "compressed and uncompressed instruction register data flow",
+      eval_non_kernel_register_data_flow_nids);
   print_break_comment_line_for(core, "kernel and instruction register data flow",
     eval_register_data_flow_nids);
   print_break_comment_line_for(core, "update register data flow", next_register_file_nids);
 
   print_break_comment_line_for(core, "instruction data segment data flow",
     eval_instruction_data_segment_data_flow_nids);
-  print_break_comment_line_for(core, "compressed and uncompressed instruction data segment data flow",
-    eval_data_segment_data_flow_nids);
+  if (RVC)
+    print_break_comment_line_for(core, "compressed and uncompressed instruction data segment data flow",
+      eval_data_segment_data_flow_nids);
   print_break_comment_line_for(core, "update data segment data flow", next_data_segment_nids);
 
   print_break_comment_line_for(core, "instruction heap segment data flow",
     eval_instruction_heap_segment_data_flow_nids);
-  print_break_comment_line_for(core, "compressed and uncompressed instruction heap segment data flow",
-    eval_non_kernel_heap_segment_data_flow_nids);
+  if (RVC)
+    print_break_comment_line_for(core, "compressed and uncompressed instruction heap segment data flow",
+      eval_non_kernel_heap_segment_data_flow_nids);
   print_break_comment_line_for(core, "kernel and instruction heap segment data flow",
     eval_heap_segment_data_flow_nids);
   print_break_comment_line_for(core, "update heap segment data flow", next_heap_segment_nids);
 
   print_break_comment_line_for(core, "instruction stack segment data flow",
     eval_instruction_stack_segment_data_flow_nids);
-  print_break_comment_line_for(core, "compressed and uncompressed instruction stack segment data flow",
-    eval_stack_segment_data_flow_nids);
+  if (RVC)
+    print_break_comment_line_for(core, "compressed and uncompressed instruction stack segment data flow",
+      eval_stack_segment_data_flow_nids);
   print_break_comment_line_for(core, "update stack segment data flow", next_stack_segment_nids);
 
   print_break_comment_for(core, "state properties");
@@ -11795,7 +12100,8 @@ void print_model_for(uint64_t core) {
   print_line_for(core, prop_illegal_instruction_nids);
   print_break_line_for(core, prop_illegal_compressed_instruction_nids);
   print_break_line_for(core, prop_is_instruction_known_nids);
-  print_break_line_for(core, prop_next_fetch_unaligned_nids);
+  print_break_line_for(core, prop_next_fetch_invalid_address_nids);
+  print_break_line_for(core, prop_next_fetch_unaligned_address_nids);
   print_break_line_for(core, prop_next_fetch_seg_faulting_nids);
   print_break_line_for(core, prop_is_syscall_id_known_nids);
 
@@ -11804,13 +12110,21 @@ void print_model_for(uint64_t core) {
   print_break_line_for(core, prop_division_by_zero_nids);
   print_break_line_for(core, prop_signed_division_overflow_nids);
 
+  // optional user code invalid address checks
+
+  print_break_line_for(core, prop_load_invalid_address_nids);
+  print_break_line_for(core, prop_store_invalid_address_nids);
+  print_break_line_for(core, prop_compressed_load_invalid_address_nids);
+  print_break_line_for(core, prop_compressed_store_invalid_address_nids);
+  print_break_line_for(core, prop_stack_pointer_invalid_address_nids);
+
   // optional user code segmentation fault checks
 
   print_break_line_for(core, prop_load_seg_faulting_nids);
   print_break_line_for(core, prop_store_seg_faulting_nids);
   print_break_line_for(core, prop_compressed_load_seg_faulting_nids);
   print_break_line_for(core, prop_compressed_store_seg_faulting_nids);
-  print_break_line_for(core, prop_stack_seg_faulting_nids);
+  print_break_line_for(core, prop_stack_pointer_seg_faulting_nids);
 
   // optional kernel segmentation fault checks
 
@@ -12367,7 +12681,8 @@ uint64_t eval_properties(uint64_t core, uint64_t bad) {
   halt = halt + eval_property_for(core, prop_illegal_instruction_nids, bad);
   halt = halt + eval_property_for(core, prop_illegal_compressed_instruction_nids, bad);
   halt = halt + eval_property_for(core, prop_is_instruction_known_nids, bad);
-  halt = halt + eval_property_for(core, prop_next_fetch_unaligned_nids, bad);
+  halt = halt + eval_property_for(core, prop_next_fetch_invalid_address_nids, bad);
+  halt = halt + eval_property_for(core, prop_next_fetch_unaligned_address_nids, bad);
   halt = halt + eval_property_for(core, prop_next_fetch_seg_faulting_nids, bad);
   halt = halt + eval_property_for(core, prop_is_syscall_id_known_nids, bad);
 
@@ -12376,13 +12691,21 @@ uint64_t eval_properties(uint64_t core, uint64_t bad) {
   halt = halt + eval_property_for(core, prop_division_by_zero_nids, bad);
   halt = halt + eval_property_for(core, prop_signed_division_overflow_nids, bad);
 
+  // optional user code invalid address checks
+
+  halt = halt + eval_property_for(core, prop_load_invalid_address_nids, bad);
+  halt = halt + eval_property_for(core, prop_store_invalid_address_nids, bad);
+  halt = halt + eval_property_for(core, prop_compressed_load_invalid_address_nids, bad);
+  halt = halt + eval_property_for(core, prop_compressed_store_invalid_address_nids, bad);
+  halt = halt + eval_property_for(core, prop_stack_pointer_invalid_address_nids, bad);
+
   // optional user code segmentation fault checks
 
   halt = halt + eval_property_for(core, prop_load_seg_faulting_nids, bad);
   halt = halt + eval_property_for(core, prop_store_seg_faulting_nids, bad);
   halt = halt + eval_property_for(core, prop_compressed_load_seg_faulting_nids, bad);
   halt = halt + eval_property_for(core, prop_compressed_store_seg_faulting_nids, bad);
-  halt = halt + eval_property_for(core, prop_stack_seg_faulting_nids, bad);
+  halt = halt + eval_property_for(core, prop_stack_pointer_seg_faulting_nids, bad);
 
   // optional kernel segmentation fault checks
 
@@ -12577,6 +12900,36 @@ void restore_multicore_states() {
   }
 }
 
+void reset_states(uint64_t core) {
+  reset_state_for(core, init_program_break_nids);
+  if (core == number_of_cores - 1) {
+    reset_state(init_file_descriptor_nid);
+    reset_state(init_input_buffer_nid);
+  }
+  reset_state_for(core, init_readable_bytes_nids);
+  reset_state_for(core, init_read_bytes_nids);
+
+  reset_state_for(core, init_pc_nids);
+
+  reset_state_for(core, init_register_file_nids);
+  reset_state_for(core, init_code_segment_nids);
+  reset_state_for(core, init_data_segment_nids);
+  reset_state_for(core, init_heap_segment_nids);
+  reset_state_for(core, init_stack_segment_nids);
+}
+
+void reset_multicore_states() {
+  uint64_t core;
+
+  core = 0;
+
+  while (core < number_of_cores) {
+    reset_states(core);
+
+    core = core + 1;
+  }
+}
+
 void eval_multicore_states() {
   while (1) {
     if (output_assembly)
@@ -12694,9 +13047,9 @@ void eval_rotor() {
         max_input = current_input;
       }
 
-      if (any_input) {
-        restore_multicore_states();
+      restore_multicore_states();
 
+      if (any_input) {
         current_offset = next_step - input_steps;
         current_step   = next_step;
 
@@ -12744,14 +13097,12 @@ void eval_rotor() {
         max_steps - 1,
         max_steps);
     }
-
-    if (number_of_bad_states > 0)
-      printf("%s: for unrolled model invoke: %s -c %s - %lu -kmin %lu -kmax %lu -smt\n", selfie_name,
-        selfie_name,
-        binary_name,
-        target_exit_code,
-        min_steps_to_bad_state - 1,
-        max_steps_to_bad_state - 1);
+  } else {
+    // initialize kmin and kmax
+    if (min_steps_to_bad_state == (uint64_t) -1) {
+      min_steps_to_bad_state = 1;
+      max_steps_to_bad_state = 2;
+    }
   }
 }
 
@@ -12796,8 +13147,8 @@ void disassemble_rotor(uint64_t core) {
 void print_unrolled_model() {
   open_model_file();
 
-  current_offset = 0;
-  current_step   = 0;
+  current_offset = current_step;
+  current_step   = next_step;
 
   input_steps   = 0;
   current_input = 0;
@@ -12862,237 +13213,263 @@ void print_unrolled_model() {
   close_model_file();
 }
 
-uint64_t rotor_arguments() {
-  char* evaluate_model_option;
-  char* debug_model_option;
-  char* disassemble_model_option;
-  char* load_code_option;
+// -----------------------------------------------------------------
+// ----------------------------- ROTOR -----------------------------
+// -----------------------------------------------------------------
 
-  char* printing_pseudoinstructions_option;
-  char* printing_smt_option;
+uint64_t parse_engine_arguments() {
+  if (string_compare(peek_argument(1), evaluate_model_option)) {
+    evaluate_model = 1;
 
-  evaluate_model_option    = "-m";
-  debug_model_option       = "-d";
-  disassemble_model_option = "-s";
-  load_code_option         = "-l";
+    get_argument();
+  } else if (string_compare(peek_argument(1), debug_model_option)) {
+    evaluate_model  = 1;
+    output_assembly = 1;
 
-  min_unroll_model_option = "-kmin";
-  max_unroll_model_option = "-kmax";
+    get_argument();
+  } else if (string_compare(peek_argument(1), disassemble_model_option)) {
+    disassemble_model = 1;
 
-  bad_exit_code_check_option  = "-Pnobadexitcode";
-  good_exit_code_check_option = "-Pgoodexitcode";
-  exit_codes_check_option     = "-Pnoexitcodes";
+    get_argument();
+  } else if (string_compare(peek_argument(1), load_code_option)) {
+    get_argument();
 
-  division_by_zero_check_option  = "-Pnodivisionbyzero";
-  division_overflow_check_option = "-Pnodivisionoverflow";
+    if (number_of_remaining_arguments() > 1) {
+      if (number_of_binaries < MAX_BINARIES) {
+        selfie_load(peek_argument(1));
 
-  seg_faults_check_option = "-Pnosegfaults";
+        save_binary(number_of_binaries);
 
-  bytes_to_read_option           = "-bytestoread";
-  cores_option                   = "-cores";
-  virtual_address_space_option   = "-virtualaddressspace";
-  code_word_size_option          = "-codewordsize";
-  memory_word_size_option        = "-memorywordsize";
-  heap_allowance_option          = "-heapallowance";
-  stack_allowance_option         = "-stackallowance";
+        number_of_binaries = number_of_binaries + 1;
 
-  printing_comments_option             = "-nocomments";
-  printing_propagated_constants_option = "-nopropagatedconstants";
-  printing_pseudoinstructions_option   = "-p";
+        if (number_of_binaries > number_of_cores)
+          number_of_cores = number_of_binaries;
 
-  printing_smt_option = "-smt";
+        if (code_size > max_code_size)
+          max_code_size = code_size;
+
+        if (data_size > max_data_size)
+          max_data_size = data_size;
+
+        if (RISCUONLY)
+          RISCUONLY = ISRISCU;
+
+        get_argument();
+      } else
+      return EXITCODE_BADARGUMENTS;
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), determine_min_max_option)) {
+    printing_unrolled_model = 1;
+    evaluate_model          = 1;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), min_unroll_model_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      min_steps_to_bad_state = atoi(peek_argument(1)) + 1;
+
+      printing_unrolled_model = 1;
+
+      if (max_steps_to_bad_state < min_steps_to_bad_state)
+        max_steps_to_bad_state = min_steps_to_bad_state;
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), max_unroll_model_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      max_steps_to_bad_state = atoi(peek_argument(1)) + 1;
+
+      printing_unrolled_model = 1;
+
+      if (min_steps_to_bad_state + 1 == 0)
+        min_steps_to_bad_state = 1;
+      else if (max_steps_to_bad_state < min_steps_to_bad_state)
+        max_steps_to_bad_state = min_steps_to_bad_state;
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), printing_comments_option)) {
+    printing_comments = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), printing_propagated_constants_option)) {
+    printing_propagated_constants = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), printing_pseudoinstructions_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      printing_pseudoinstructions = atoi(peek_argument(1));
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), printing_smt_option)) {
+    printing_smt = 1;
+
+    get_argument();
+
+    if (printing_unrolled_model == 0)
+      return EXITCODE_BADARGUMENTS;
+  } else
+    return EXITCODE_MOREARGUMENTS;
+
+  return EXITCODE_NOERROR;
+}
+
+uint64_t parse_model_arguments() {
+  if (string_compare(peek_argument(1), bad_exit_code_check_option)) {
+    check_bad_exit_code = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), good_exit_code_check_option)) {
+    check_good_exit_code = 1;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), exit_codes_check_option)) {
+    check_exit_codes = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), division_by_zero_check_option)) {
+    check_division_by_zero = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), division_overflow_check_option)) {
+    check_division_overflow = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), invalid_addresses_check_option)) {
+    check_invalid_addresses = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), seg_faults_check_option)) {
+    check_seg_faults = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), bytes_to_read_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      BYTES_TO_READ = atoi(peek_argument(1));
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), cores_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      number_of_cores = atoi(peek_argument(1));
+
+      if (number_of_cores < number_of_binaries)
+        number_of_cores = number_of_binaries;
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), virtual_address_space_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      VIRTUAL_ADDRESS_SPACE = atoi(peek_argument(1));
+
+      if (VIRTUAL_ADDRESS_SPACE > WORDSIZEINBITS)
+        VIRTUAL_ADDRESS_SPACE = WORDSIZEINBITS;
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), code_word_size_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      CODEWORDSIZEINBITS = get_power_of_two_size_in_bytes(atoi(peek_argument(1))) * 8;
+
+      if (CODEWORDSIZEINBITS > WORDSIZEINBITS)
+        CODEWORDSIZEINBITS = WORDSIZEINBITS;
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), memory_word_size_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      MEMORYWORDSIZEINBITS = get_power_of_two_size_in_bytes(atoi(peek_argument(1))) * 8;
+
+      if (MEMORYWORDSIZEINBITS > WORDSIZEINBITS)
+        MEMORYWORDSIZEINBITS = WORDSIZEINBITS;
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), heap_allowance_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      heap_allowance = round_up(atoi(peek_argument(1)), WORDSIZE);
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), stack_allowance_option)) {
+    get_argument();
+
+    if (number_of_remaining_arguments() > 1) {
+      stack_allowance = round_up(atoi(peek_argument(1)), WORDSIZE);
+
+      get_argument();
+    } else
+      return EXITCODE_BADARGUMENTS;
+  } else if (string_compare(peek_argument(1), riscu_only_option)) {
+    riscu_only = 1;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), no_RVC_option)) {
+    RVC = 0;
+
+    get_argument();
+  } else if (string_compare(peek_argument(1), no_RVM_option)) {
+    RV64M = 0;
+    RV32M = 0;
+
+    get_argument();
+  } else
+    return EXITCODE_MOREARGUMENTS;
+
+  return EXITCODE_NOERROR;
+}
+
+uint64_t parse_rotor_arguments() {
+  uint64_t exit_code;
 
   target_exit_code = atoi(peek_argument(0));
 
   while (1) {
     if (number_of_remaining_arguments() > 1) {
-      if (string_compare(peek_argument(1), evaluate_model_option)) {
-        evaluate_model = 1;
+      exit_code = parse_engine_arguments();
 
-        get_argument();
-      } else if (string_compare(peek_argument(1), debug_model_option)) {
-        evaluate_model  = 1;
-        output_assembly = 1;
+      if (exit_code == EXITCODE_MOREARGUMENTS) {
+        exit_code = parse_model_arguments();
 
-        get_argument();
-      } else if (string_compare(peek_argument(1), disassemble_model_option)) {
-        disassemble_model = 1;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), load_code_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          if (number_of_binaries < MAX_BINARIES) {
-            selfie_load(peek_argument(1));
-
-            save_binary(number_of_binaries);
-
-            number_of_binaries = number_of_binaries + 1;
-
-            if (number_of_binaries > number_of_cores)
-              number_of_cores = number_of_binaries;
-
-            if (code_size > max_code_size)
-              max_code_size = code_size;
-
-            if (data_size > max_data_size)
-              max_data_size = data_size;
-
+        if (exit_code == EXITCODE_MOREARGUMENTS) {
+          if (string_compare(peek_argument(1), "-")) {
             get_argument();
+
+            return EXITCODE_NOERROR;
           } else
-          return EXITCODE_BADARGUMENTS;
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), min_unroll_model_option)) {
-        get_argument();
+            return EXITCODE_BADARGUMENTS;
+        }
+      }
 
-        if (number_of_remaining_arguments() > 1) {
-          min_steps_to_bad_state = atoi(peek_argument(1)) + 1;
-
-          printing_unrolled_model = 1;
-
-          if (max_steps_to_bad_state < min_steps_to_bad_state)
-            max_steps_to_bad_state = min_steps_to_bad_state;
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), max_unroll_model_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          max_steps_to_bad_state = atoi(peek_argument(1)) + 1;
-
-          printing_unrolled_model = 1;
-
-          if (min_steps_to_bad_state + 1 == 0)
-            min_steps_to_bad_state = 1;
-          else if (max_steps_to_bad_state < min_steps_to_bad_state)
-            max_steps_to_bad_state = min_steps_to_bad_state;
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), bad_exit_code_check_option)) {
-        check_bad_exit_code = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), good_exit_code_check_option)) {
-        check_good_exit_code = 1;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), exit_codes_check_option)) {
-        check_exit_codes = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), division_by_zero_check_option)) {
-        check_division_by_zero = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), division_overflow_check_option)) {
-        check_division_overflow = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), seg_faults_check_option)) {
-        check_seg_faults = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), bytes_to_read_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          BYTES_TO_READ = atoi(peek_argument(1));
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), cores_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          number_of_cores = atoi(peek_argument(1));
-
-          if (number_of_cores < number_of_binaries)
-            number_of_cores = number_of_binaries;
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), virtual_address_space_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          VIRTUAL_ADDRESS_SPACE = atoi(peek_argument(1));
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), code_word_size_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          CODEWORDSIZEINBITS = get_power_of_two_size_in_bytes(atoi(peek_argument(1))) * 8;
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), memory_word_size_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          MEMORYWORDSIZEINBITS = get_power_of_two_size_in_bytes(atoi(peek_argument(1))) * 8;
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), heap_allowance_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          heap_allowance = round_up(atoi(peek_argument(1)), WORDSIZE);
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), stack_allowance_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          stack_allowance = round_up(atoi(peek_argument(1)), WORDSIZE);
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), printing_comments_option)) {
-        printing_comments = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), printing_propagated_constants_option)) {
-        printing_propagated_constants = 0;
-
-        get_argument();
-      } else if (string_compare(peek_argument(1), printing_pseudoinstructions_option)) {
-        get_argument();
-
-        if (number_of_remaining_arguments() > 1) {
-          printing_pseudoinstructions = atoi(peek_argument(1));
-
-          get_argument();
-        } else
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), printing_smt_option)) {
-        printing_smt = 1;
-
-        get_argument();
-
-        if (printing_unrolled_model == 0)
-          return EXITCODE_BADARGUMENTS;
-      } else if (string_compare(peek_argument(1), "-")) {
-        get_argument();
-
-        return EXITCODE_NOERROR;
-      } else
+      if (exit_code == EXITCODE_BADARGUMENTS)
         return EXITCODE_BADARGUMENTS;
     } else
       return EXITCODE_NOERROR;
@@ -13113,6 +13490,8 @@ uint64_t selfie_model() {
 
         max_code_size = code_size;
         max_data_size = data_size;
+
+        RISCUONLY = ISRISCU;
       } else {
         number_of_binaries = 0;
 
@@ -13120,16 +13499,26 @@ uint64_t selfie_model() {
         max_data_size = WORDSIZE;
       }
 
-      exit_code = rotor_arguments();
+      exit_code = parse_rotor_arguments();
 
       if (exit_code != EXITCODE_NOERROR)
         return exit_code;
 
       model_rotor();
 
-      if (printing_unrolled_model)
+      if (printing_unrolled_model) {
+        if (evaluate_model) {
+          printing_unrolled_model = 0;
+
+          eval_rotor(); // determines kmin and kmax
+
+          printing_unrolled_model = 1;
+
+          reset_multicore_states();
+        }
+
         print_unrolled_model();
-      else {
+      } else {
         if (printing_propagated_constants)
           if (eval_constant_propagation())
             return EXITCODE_NOERROR;
@@ -13138,10 +13527,10 @@ uint64_t selfie_model() {
 
         if (evaluate_model)
           eval_rotor();
-
-        if (disassemble_model)
-          disassemble_rotor(0);
       }
+
+      if (disassemble_model)
+        disassemble_rotor(0);
 
       printf("%s: ################################################################################\n", selfie_name);
 
@@ -13165,6 +13554,8 @@ int main(int argc, char** argv) {
   init_system();
   init_target();
   init_kernel();
+
+  init_rotor(argc, argv);
 
   exit_code = selfie(1);
 

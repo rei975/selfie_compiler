@@ -215,6 +215,8 @@ char* SELFIE_URL = (char*) 0;
 uint64_t IS64BITSYSTEM = 1; // flag indicating 64-bit selfie
 uint64_t IS64BITTARGET = 1; // flag indicating 64-bit target
 
+uint64_t ISRISCU = 1; // flag indicating presence of starc-generated RISC-U binary
+
 uint64_t SIZEOFUINT64INBITS     = 64; // sizeof(uint64_t) * 8
 uint64_t SIZEOFUINT64STARINBITS = 64; // sizeof(uint64_t*) * 8
 
@@ -7343,6 +7345,12 @@ uint64_t decode_elf_file_header(uint64_t* header) {
         e_entry = load_word(header, 24, 1);
         e_phnum = get_bits(load_word(header, 56, 1), 0, 16);
 
+        ISRISCU = 0;
+
+        if (e_entry == PK_CODE_START)
+          if (e_phnum == 2)
+            ISRISCU = 1;
+
         return 1;
       }
   } else if (EI_CLASS == ELFCLASS32) {
@@ -7350,6 +7358,12 @@ uint64_t decode_elf_file_header(uint64_t* header) {
       if (get_bits(load_word(header, 40, 0), 16, 16) == e_phentsize) {
         e_entry = load_word(header, 24, 0);
         e_phnum = get_bits(load_word(header, 44, 0), 0, 16);
+
+        ISRISCU = 0;
+
+        if (e_entry == PK_CODE_START)
+          if (e_phnum == 2)
+            ISRISCU = 1;
 
         return 1;
       }
@@ -7585,13 +7599,12 @@ void selfie_load(char* filename) {
                         if (number_of_read_bytes == to_be_read_bytes) {
                           number_of_read_bytes_in_total = number_of_read_bytes_in_total + number_of_read_bytes;
 
-                          printf("%s: %lu bytes with %lu %lu-bit RISC-U instructions and %lu bytes of data loaded from %s\n",
-                            selfie_name,
-                            number_of_read_bytes_in_total,
-                            code_file_size / INSTRUCTIONSIZE,
-                            WORDSIZEINBITS,
-                            data_file_size,
-                            binary_name);
+                          printf("%s: %lu bytes with ", selfie_name, number_of_read_bytes_in_total);
+                          if (ISRISCU)
+                            printf("%lu %lu-bit RISC-U instructions ", code_file_size / INSTRUCTIONSIZE, WORDSIZEINBITS);
+                          else
+                            printf("%lu bytes of %lu-bit RISC-V code ", code_file_size, WORDSIZEINBITS);
+                          printf("and %lu bytes of data loaded from %s\n", data_file_size, binary_name);
 
                           return;
                         }
@@ -9421,9 +9434,13 @@ void record_ecall() {
 }
 
 void do_ecall() {
+  uint64_t a7;
+
   read_register(REG_A7);
 
   ic_ecall = ic_ecall + 1;
+
+  a7 = *(registers + REG_A7);
 
   if (redo) {
     // TODO: redo all side effects
@@ -9433,7 +9450,7 @@ void do_ecall() {
     println();
 
     pc = pc + INSTRUCTIONSIZE;
-  } else if (*(registers + REG_A7) == SYSCALL_SWITCH)
+  } else if (a7 == SYSCALL_SWITCH)
     if (record) {
       printf("%s: context switching during recording is unsupported\n", selfie_name);
 
@@ -9450,12 +9467,12 @@ void do_ecall() {
   else {
     read_register(REG_A0);
 
-    if (*(registers + REG_A7) != SYSCALL_EXIT) {
-      if (*(registers + REG_A7) != SYSCALL_BRK) {
+    if (a7 != SYSCALL_EXIT) {
+      if (a7 != SYSCALL_BRK) {
         read_register(REG_A1);
         read_register(REG_A2);
 
-        if (*(registers + REG_A7) == SYSCALL_OPENAT)
+        if (a7 == SYSCALL_OPENAT)
           read_register(REG_A3);
       }
 
@@ -9463,7 +9480,7 @@ void do_ecall() {
     }
 
     // all system calls other than switch are handled by exception
-    throw_exception(EXCEPTION_SYSCALL, *(registers + REG_A7));
+    throw_exception(EXCEPTION_SYSCALL, a7);
   }
 }
 
