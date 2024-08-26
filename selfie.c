@@ -471,13 +471,16 @@ uint64_t SYM_AND          = 32; // &
 uint64_t SYM_OR           = 33; // |
 uint64_t SYM_XORI         = 34; // ^
 uint64_t SYM_NOT          = 35; // ~
+uint64_t SYM_LOGICAL_AND  = 36; // &&
+uint64_t SYM_LOGICAL_OR   = 37; // ||
+uint64_t SYM_LOGICAL_NOT  = 38; // !
 
 // symbols for bootstrapping
 
-uint64_t SYM_INT      = 36; // int
-uint64_t SYM_CHAR     = 37; // char
-uint64_t SYM_UNSIGNED = 38; // unsigned
-uint64_t SYM_CONST    = 39; // const
+uint64_t SYM_INT      = 39; // int
+uint64_t SYM_CHAR     = 40; // char
+uint64_t SYM_UNSIGNED = 41; // unsigned
+uint64_t SYM_CONST    = 42; // const
 
 uint64_t* SYMBOLS; // strings representing symbols
 
@@ -553,6 +556,9 @@ void init_scanner () {
   *(SYMBOLS + SYM_OR)           = (uint64_t) "|";
   *(SYMBOLS + SYM_XORI)         = (uint64_t) "^";
   *(SYMBOLS + SYM_NOT)          = (uint64_t) "~";
+  *(SYMBOLS + SYM_LOGICAL_AND)  = (uint64_t) "&&";
+  *(SYMBOLS + SYM_LOGICAL_OR)   = (uint64_t) "||";
+  *(SYMBOLS + SYM_LOGICAL_NOT)  = (uint64_t) "!";
 
   *(SYMBOLS + SYM_INT)      = (uint64_t) "int";
   *(SYMBOLS + SYM_CHAR)     = (uint64_t) "char";
@@ -687,6 +693,8 @@ void     tfree(uint64_t number_of_temporaries);
 uint64_t is_type();
 uint64_t is_value();
 uint64_t is_expression();
+uint64_t is_logical_or();
+uint64_t is_logical_and();
 uint64_t is_bw_or();
 uint64_t is_bw_xori();
 uint64_t is_bw_and();
@@ -738,10 +746,10 @@ uint64_t  load_variable(char* variable);
 
 void compile_assignment(char* variable);
 
+uint64_t compile_logical_or(); // returns type
+uint64_t compile_logical_and();// returns type
 uint64_t compile_bw_or();      // returns type
-uint64_t compile_bw_xori();     // returns type
-uint64_t compile_bw_or();      // returns type
-uint64_t compile_bw_xori();     // returns type
+uint64_t compile_bw_xori();    // returns type
 uint64_t compile_bw_and();     // returns type
 uint64_t compile_expression(); // returns type
 uint64_t compile_bw_shift();   // returns type
@@ -4188,12 +4196,12 @@ void get_symbol() {
       } else if (character == CHAR_EXCLAMATION) {
         get_character();
 
-        if (character == CHAR_EQUAL)
-          get_character();
-        else
-          syntax_error_expected_character(CHAR_EQUAL);
+        if (character == CHAR_EQUAL) {
+          symbol = SYM_NOTEQ;
 
-        symbol = SYM_NOTEQ;
+          get_character();
+        } else 
+          symbol = SYM_LOGICAL_NOT;
       } else if (character == CHAR_LT) {
         get_character();
 
@@ -4223,11 +4231,21 @@ void get_symbol() {
       } else if (character == CHAR_AND) {
 		    get_character();
 
-        symbol = SYM_AND;
+        if (character == CHAR_AND) {
+          get_character();
+
+          symbol = SYM_LOGICAL_AND;
+        } else
+          symbol = SYM_AND;
 	    } else if (character == CHAR_OR) {
 		    get_character();
 
-		    symbol = SYM_OR;
+        if (character == CHAR_OR) {
+          get_character();
+
+          symbol = SYM_LOGICAL_OR;
+        } else
+		      symbol = SYM_OR;
 	    } else if (character == CHAR_XORI) {
 		    get_character();
 
@@ -4236,7 +4254,7 @@ void get_symbol() {
 		    get_character();
 
 		    symbol = SYM_NOT;
-	    }else if (character == CHAR_DOT) {
+	    } else if (character == CHAR_DOT) {
         get_character();
 
         if (character == CHAR_DOT) {
@@ -4501,6 +4519,20 @@ uint64_t is_expression() {
   return is_factor();
 }
 
+uint64_t is_logical_or() {
+  if (symbol == SYM_LOGICAL_OR)
+    return 1;
+  else
+    return 0;
+}
+
+uint64_t is_logical_and() {
+  if (symbol == SYM_LOGICAL_AND)
+    return 1;
+  else
+    return 0;
+}
+
 uint64_t is_bw_or() {
   if (symbol == SYM_OR)
     return 1;
@@ -4576,6 +4608,8 @@ uint64_t is_factor() {
   else if (symbol == SYM_ASTERISK)
     return 1;
   else if (symbol == SYM_NOT)
+    return 1;
+  else if (symbol == SYM_LOGICAL_NOT)
     return 1;
   else if (symbol == SYM_SIZEOF)
     return 1;
@@ -5131,7 +5165,7 @@ void compile_assignment(char* variable) {
       get_symbol();
 
       // load expression value (as address)
-      ltype = compile_bw_or();
+      ltype = compile_logical_or();
 
       get_expected_symbol(SYM_RPARENTHESIS);
     } else {
@@ -5165,7 +5199,7 @@ void compile_assignment(char* variable) {
         ltype = UINT64_T;
     }
 
-    rtype = compile_bw_or();
+    rtype = compile_logical_or();
 
     if (ltype != rtype)
       type_warning(ltype, rtype);
@@ -5187,6 +5221,78 @@ void compile_assignment(char* variable) {
     tfree(1);
 
   // assert: allocated_temporaries == 0
+}
+
+uint64_t compile_logical_or() {
+  uint64_t ltype;
+  uint64_t operator_symbol;
+  uint64_t rtype;
+
+  // assert: n = allocated_temporaries
+
+  ltype = compile_logical_and();
+
+  // assert: allocated_temporaries == n + 1
+
+  while (is_logical_or()) {
+    operator_symbol = symbol;
+
+    get_symbol();
+
+    rtype = compile_logical_and();
+
+    // assert: allocated_temporaries == n + 2
+
+    if (ltype != rtype)
+      type_warning(ltype, rtype);
+
+    if (operator_symbol == SYM_LOGICAL_OR) {
+      emit_or(previous_temporary(), previous_temporary(), current_temporary());
+    }
+
+    tfree(1);
+  }
+
+  // assert: allocated_temporaries == n + 1
+
+  // type of logical-or is grammar attribute
+  return ltype;
+}
+
+uint64_t compile_logical_and() {
+  uint64_t ltype;
+  uint64_t operator_symbol;
+  uint64_t rtype;
+
+  // assert: n = allocated_temporaries
+
+  ltype = compile_bw_or();
+
+  // assert: allocated_temporaries == n + 1
+
+  while (is_logical_and()) {
+    operator_symbol = symbol;
+
+    get_symbol();
+
+    rtype = compile_bw_or();
+
+    // assert: allocated_temporaries == n + 2
+
+    if (ltype != rtype)
+      type_warning(ltype, rtype);
+
+    if (operator_symbol == SYM_LOGICAL_AND) {
+      emit_and(previous_temporary(), previous_temporary(), current_temporary());
+    }
+
+    tfree(1);
+  }
+
+  // assert: allocated_temporaries == n + 1
+
+  // type of logical-and is grammar attribute
+  return ltype;
 }
 
 uint64_t compile_bw_or() {
@@ -5532,6 +5638,7 @@ uint64_t compile_factor() {
   uint64_t dereference;
   char* variable_or_procedure;
   uint64_t not;
+  uint64_t logical_not;
 
   // assert: n = allocated_temporaries
 
@@ -5555,7 +5662,7 @@ uint64_t compile_factor() {
       cast = compile_cast(UNDECLARED_T);
     else {
       // not a cast but: "(" expression ")"
-      type = compile_bw_or();
+      type = compile_logical_or();
 
       get_expected_symbol(SYM_RPARENTHESIS);
 
@@ -5589,6 +5696,13 @@ uint64_t compile_factor() {
     get_symbol();
   } else
     not = 0;
+  // optional: "!"
+  if (symbol == SYM_LOGICAL_NOT) {
+    logical_not = 1;
+
+    get_symbol();
+  } else
+    logical_not = 0;
 
   if (symbol == SYM_SIZEOF) {
     // "sizeof" "(" type ")"
@@ -5638,7 +5752,7 @@ uint64_t compile_factor() {
     // "(" expression ")"
     get_symbol();
 
-    type = compile_bw_or();
+    type = compile_logical_or();
 
     get_expected_symbol(SYM_RPARENTHESIS);
   } else {
@@ -5669,6 +5783,9 @@ uint64_t compile_factor() {
     emit_sub(current_temporary(), REG_ZR, current_temporary());
   }
   if (not) {
+    emit_xori(current_temporary(), current_temporary(), -1);  // because -1 is considered in 2's complement as 11111...
+  }
+  if (logical_not) {
     emit_xori(current_temporary(), current_temporary(), -1);  // because -1 is considered in 2's complement as 11111...
   }
 
@@ -5818,7 +5935,7 @@ void compile_if() {
       // "if" "(" expression ")"
       get_symbol();
 
-      compile_bw_or();
+      compile_logical_or();
 
       // if the "if" condition is false we skip the true case
       // by branching to "else" (if provided)
@@ -5906,7 +6023,7 @@ void compile_while() {
     if (symbol == SYM_LPARENTHESIS) {
       get_symbol();
 
-      compile_bw_or();
+      compile_logical_or();
 
       // if the "while" condition is false
       // we skip the "while" body by branching to the end
@@ -6326,7 +6443,7 @@ uint64_t compile_call(char* procedure) {
 
   if (is_expression()) {
     // try parsing first actual parameter
-    compile_bw_or();
+    compile_logical_or();
 
     // TODO: check if types of actual and formal parameters match
 
@@ -6347,7 +6464,7 @@ uint64_t compile_call(char* procedure) {
       // try parsing next actual parameter
       get_symbol();
 
-      compile_bw_or();
+      compile_logical_or();
 
       // push next actual parameter onto stack in reverse (!) order
       emit_store(REG_SP, number_of_actual_parameters * WORDSIZE, current_temporary());
@@ -6414,7 +6531,7 @@ void compile_return() {
 
   // optional: expression
   if (symbol != SYM_SEMICOLON) {
-    type = compile_bw_or();
+    type = compile_logical_or();
 
     if (type != return_type)
       type_warning(return_type, type);
