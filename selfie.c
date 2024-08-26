@@ -424,6 +424,10 @@ char CHAR_EQUAL        = '=';
 char CHAR_EXCLAMATION  = '!';
 char CHAR_LT           = '<';
 char CHAR_GT           = '>';
+char CHAR_AND          = '&';
+char CHAR_OR           = '|';
+char CHAR_XORI         = '^';
+char CHAR_NOT          = '~';
 char CHAR_BACKSLASH    =  92; // ASCII code 92 = backslash
 char CHAR_DOT          = '.';
 
@@ -463,13 +467,17 @@ uint64_t SYM_GEQ          = 28; // >=
 uint64_t SYM_ELLIPSIS     = 29; // ...
 uint64_t SYM_SLL          = 30; // <<
 uint64_t SYM_SRL          = 31; // >>
+uint64_t SYM_AND          = 32; // &
+uint64_t SYM_OR           = 33; // |
+uint64_t SYM_XORI         = 34; // ^
+uint64_t SYM_NOT          = 35; // ~
 
 // symbols for bootstrapping
 
-uint64_t SYM_INT      = 32; // int
-uint64_t SYM_CHAR     = 33; // char
-uint64_t SYM_UNSIGNED = 34; // unsigned
-uint64_t SYM_CONST    = 35; // const
+uint64_t SYM_INT      = 36; // int
+uint64_t SYM_CHAR     = 37; // char
+uint64_t SYM_UNSIGNED = 38; // unsigned
+uint64_t SYM_CONST    = 39; // const
 
 uint64_t* SYMBOLS; // strings representing symbols
 
@@ -541,6 +549,10 @@ void init_scanner () {
   *(SYMBOLS + SYM_ELLIPSIS)     = (uint64_t) "...";
   *(SYMBOLS + SYM_SLL)          = (uint64_t) "<<";
   *(SYMBOLS + SYM_SRL)          = (uint64_t) ">>";
+  *(SYMBOLS + SYM_AND)          = (uint64_t) "&";
+  *(SYMBOLS + SYM_OR)           = (uint64_t) "|";
+  *(SYMBOLS + SYM_XORI)         = (uint64_t) "^";
+  *(SYMBOLS + SYM_NOT)          = (uint64_t) "~";
 
   *(SYMBOLS + SYM_INT)      = (uint64_t) "int";
   *(SYMBOLS + SYM_CHAR)     = (uint64_t) "char";
@@ -675,6 +687,9 @@ void     tfree(uint64_t number_of_temporaries);
 uint64_t is_type();
 uint64_t is_value();
 uint64_t is_expression();
+uint64_t is_bw_or();
+uint64_t is_bw_xori();
+uint64_t is_bw_and();
 uint64_t is_comparison();
 uint64_t is_bw_shift();
 uint64_t is_plus_or_minus();
@@ -723,6 +738,11 @@ uint64_t  load_variable(char* variable);
 
 void compile_assignment(char* variable);
 
+uint64_t compile_bw_or();      // returns type
+uint64_t compile_bw_xori();     // returns type
+uint64_t compile_bw_or();      // returns type
+uint64_t compile_bw_xori();     // returns type
+uint64_t compile_bw_and();     // returns type
 uint64_t compile_expression(); // returns type
 uint64_t compile_bw_shift();   // returns type
 uint64_t compile_arithmetic(); // returns type
@@ -989,9 +1009,9 @@ void     decode_u_format();
 
 // opcodes
 uint64_t OP_LOAD   = 3;   // 0000011, I format (LD,LW)
-uint64_t OP_IMM    = 19;  // 0010011, I format (ADDI, NOP)
+uint64_t OP_IMM    = 19;  // 0010011, I format (ADDI, NOP, XORI)
 uint64_t OP_STORE  = 35;  // 0100011, S format (SD,SW)
-uint64_t OP_OP     = 51;  // 0110011, R format (ADD, SUB, MUL, DIVU, REMU, SLTU, SLL, SRL)
+uint64_t OP_OP     = 51;  // 0110011, R format (ADD, SUB, MUL, DIVU, REMU, SLTU, SLL, SRL, AND, OR)
 uint64_t OP_LUI    = 55;  // 0110111, U format (LUI)
 uint64_t OP_BRANCH = 99;  // 1100011, B format (BEQ)
 uint64_t OP_JALR   = 103; // 1100111, I format (JALR)
@@ -1009,6 +1029,9 @@ uint64_t F3_REMU  = 7; // 111
 uint64_t F3_SLTU  = 3; // 011
 uint64_t F3_SLL   = 1; // 001
 uint64_t F3_SRL   = 5; // 101
+uint64_t F3_AND   = 7; // 111
+uint64_t F3_OR    = 6; // 110
+uint64_t F3_XORI  = 4; // 100
 uint64_t F3_LD    = 3; // 011
 uint64_t F3_SD    = 3; // 011
 uint64_t F3_LW    = 2; // 010
@@ -1026,6 +1049,8 @@ uint64_t F7_REMU = 1;  // 0000001
 uint64_t F7_SLTU = 0;  // 0000000
 uint64_t F7_SLL  = 0;  // 0000000
 uint64_t F7_SRL  = 0;  // 0000000
+uint64_t F7_AND  = 0;  // 0000000
+uint64_t F7_OR   = 0;  // 0000000
 
 // f12-codes (immediates)
 uint64_t F12_ECALL = 0; // 000000000000
@@ -1082,6 +1107,9 @@ void emit_remu(uint64_t rd, uint64_t rs1, uint64_t rs2);
 void emit_sltu(uint64_t rd, uint64_t rs1, uint64_t rs2);
 void emit_sll(uint64_t rd, uint64_t rs1, uint64_t rs2);
 void emit_srl(uint64_t rd, uint64_t rs1, uint64_t rs2);
+void emit_and(uint64_t rd, uint64_t rs1, uint64_t rs2);
+void emit_or(uint64_t rd, uint64_t rs1, uint64_t rs2);
+void emit_xori(uint64_t rd, uint64_t rs1, uint64_t immediate);
 
 void emit_load(uint64_t rd, uint64_t rs1, uint64_t immediate);
 void emit_store(uint64_t rs1, uint64_t immediate, uint64_t rs2);
@@ -1206,6 +1234,9 @@ uint64_t ic_remu  = 0;
 uint64_t ic_sltu  = 0;
 uint64_t ic_sll   = 0;
 uint64_t ic_srl   = 0;
+uint64_t ic_and   = 0;
+uint64_t ic_or    = 0;
+uint64_t ic_xori  = 0;
 uint64_t ic_load  = 0;
 uint64_t ic_store = 0;
 uint64_t ic_beq   = 0;
@@ -1259,6 +1290,9 @@ void reset_binary_counters() {
   ic_sltu  = 0;
   ic_sll   = 0;
   ic_srl   = 0;
+  ic_and   = 0;
+  ic_or    = 0;
+  ic_xori  = 0;
   ic_load  = 0;
   ic_store = 0;
   ic_beq   = 0;
@@ -1589,6 +1623,9 @@ void do_remu();
 void do_sltu();
 void do_sll();
 void do_srl();
+void do_and();
+void do_or();
+void do_xori();
 
 uint64_t print_load();
 void     print_load_before();
@@ -1641,12 +1678,15 @@ uint64_t REMU  = 7;
 uint64_t SLTU  = 8;
 uint64_t SLL   = 9;
 uint64_t SRL   = 10;
-uint64_t LOAD  = 11;
-uint64_t STORE = 12;
-uint64_t BEQ   = 13;
-uint64_t JAL   = 14;
-uint64_t JALR  = 15;
-uint64_t ECALL = 16;
+uint64_t AND   = 11;
+uint64_t OR    = 12;
+uint64_t XORI  = 13;
+uint64_t LOAD  = 14;
+uint64_t STORE = 15;
+uint64_t BEQ   = 16;
+uint64_t JAL   = 17;
+uint64_t JALR  = 18;
+uint64_t ECALL = 19;
 
 uint64_t* MNEMONICS; // assembly mnemonics of instructions
 
@@ -1688,8 +1728,11 @@ void init_disassembler() {
   *(MNEMONICS + DIVU)  = (uint64_t) "divu";
   *(MNEMONICS + REMU)  = (uint64_t) "remu";
   *(MNEMONICS + SLTU)  = (uint64_t) "sltu";
-  *(MNEMONICS + SLL)  =  (uint64_t) "sll";
-  *(MNEMONICS + SRL)  =  (uint64_t) "srl";
+  *(MNEMONICS + SLL)   = (uint64_t) "sll";
+  *(MNEMONICS + SRL)   = (uint64_t) "srl";
+  *(MNEMONICS + AND)   = (uint64_t) "and";
+  *(MNEMONICS + OR)    = (uint64_t) "or";
+  *(MNEMONICS + XORI)  = (uint64_t) "xori";
 
   reset_disassembler();
 
@@ -1840,6 +1883,9 @@ uint64_t nopc_remu  = 0;
 uint64_t nopc_sltu  = 0;
 uint64_t nopc_sll   = 0;
 uint64_t nopc_srl   = 0;
+uint64_t nopc_and   = 0;
+uint64_t nopc_or    = 0;
+uint64_t nopc_xori  = 0;
 uint64_t nopc_load  = 0;
 uint64_t nopc_store = 0;
 uint64_t nopc_beq   = 0;
@@ -1924,6 +1970,9 @@ void reset_nop_counters() {
   nopc_sltu  = 0;
   nopc_sll   = 0;
   nopc_srl   = 0;
+  nopc_and   = 0;
+  nopc_or    = 0;
+  nopc_xori  = 0;
   nopc_load  = 0;
   nopc_store = 0;
   nopc_beq   = 0;
@@ -4171,7 +4220,23 @@ void get_symbol() {
           symbol = SYM_SRL;
         } else
           symbol = SYM_GT;
-      } else if (character == CHAR_DOT) {
+      } else if (character == CHAR_AND) {
+		    get_character();
+
+        symbol = SYM_AND;
+	    } else if (character == CHAR_OR) {
+		    get_character();
+
+		    symbol = SYM_OR;
+	    } else if (character == CHAR_XORI) {
+		    get_character();
+
+		    symbol = SYM_XORI;
+	    } else if (character == CHAR_NOT) {
+		    get_character();
+
+		    symbol = SYM_NOT;
+	    }else if (character == CHAR_DOT) {
         get_character();
 
         if (character == CHAR_DOT) {
@@ -4436,6 +4501,27 @@ uint64_t is_expression() {
   return is_factor();
 }
 
+uint64_t is_bw_or() {
+  if (symbol == SYM_OR)
+    return 1;
+  else
+    return 0;
+}
+
+uint64_t is_bw_xori() {
+  if (symbol == SYM_XORI)
+    return 1;
+  else
+    return 0;
+}
+
+uint64_t is_bw_and() {
+  if (symbol == SYM_AND)
+    return 1;
+  else
+    return 0;
+}
+
 uint64_t is_comparison() {
   if (symbol == SYM_EQUALITY)
     return 1;
@@ -4488,6 +4574,8 @@ uint64_t is_factor() {
   else if (symbol == SYM_MINUS)
     return 1;
   else if (symbol == SYM_ASTERISK)
+    return 1;
+  else if (symbol == SYM_NOT)
     return 1;
   else if (symbol == SYM_SIZEOF)
     return 1;
@@ -5043,7 +5131,7 @@ void compile_assignment(char* variable) {
       get_symbol();
 
       // load expression value (as address)
-      ltype = compile_expression();
+      ltype = compile_bw_or();
 
       get_expected_symbol(SYM_RPARENTHESIS);
     } else {
@@ -5077,7 +5165,7 @@ void compile_assignment(char* variable) {
         ltype = UINT64_T;
     }
 
-    rtype = compile_expression();
+    rtype = compile_bw_or();
 
     if (ltype != rtype)
       type_warning(ltype, rtype);
@@ -5099,6 +5187,114 @@ void compile_assignment(char* variable) {
     tfree(1);
 
   // assert: allocated_temporaries == 0
+}
+
+uint64_t compile_bw_or() {
+  uint64_t ltype;
+  uint64_t operator_symbol;
+  uint64_t rtype;
+
+  // assert: n = allocated_temporaries
+
+  ltype = compile_bw_xori();
+
+  // assert: allocated_temporaries == n + 1
+
+  while (is_bw_or()) {
+    operator_symbol = symbol;
+
+    get_symbol();
+
+    rtype = compile_bw_xori();
+
+    // assert: allocated_temporaries == n + 2
+
+    if (ltype != rtype)
+      type_warning(ltype, rtype);
+
+    if (operator_symbol == SYM_OR) {
+      emit_or(previous_temporary(), previous_temporary(), current_temporary());
+    }
+
+    tfree(1);
+  }
+
+  // assert: allocated_temporaries == n + 1
+
+  // type of bitwise-or is grammar attribute
+  return ltype;
+}
+
+uint64_t compile_bw_xori() {
+  uint64_t ltype;
+  uint64_t operator_symbol;
+  uint64_t rtype;
+
+  // assert: n = allocated_temporaries
+
+  ltype = compile_bw_and();
+
+  // assert: allocated_temporaries == n + 1
+
+  while (is_bw_xori()) {
+    operator_symbol = symbol;
+
+    get_symbol();
+
+    rtype = compile_bw_and();
+
+    // assert: allocated_temporaries == n + 2
+
+    if (ltype != rtype)
+      type_warning(ltype, rtype);
+
+    if (operator_symbol == SYM_XORI) {
+      emit_xori(previous_temporary(), previous_temporary(), current_temporary());
+    }
+
+    tfree(1);
+  }
+
+  // assert: allocated_temporaries == n + 1
+
+  // type of bitwise-xor is grammar attribute
+  return ltype;
+}
+
+uint64_t compile_bw_and() {
+  uint64_t ltype;
+  uint64_t operator_symbol;
+  uint64_t rtype;
+
+  // assert: n = allocated_temporaries
+
+  ltype = compile_expression();
+
+  // assert: allocated_temporaries == n + 1
+
+  while (is_bw_and()) {
+    operator_symbol = symbol;
+
+    get_symbol();
+
+    rtype = compile_expression();
+
+    // assert: allocated_temporaries == n + 2
+
+    if (ltype != rtype)
+      type_warning(ltype, rtype);
+
+    if (operator_symbol == SYM_AND) {
+      emit_and(previous_temporary(), previous_temporary(), current_temporary());
+    }
+    
+    tfree(1);
+  }
+
+  // assert: allocated_temporaries == n + 1
+
+  // type of bitwise-and is grammar attribute
+  return ltype;
 }
 
 uint64_t compile_expression() {
@@ -5335,6 +5531,7 @@ uint64_t compile_factor() {
   uint64_t negative;
   uint64_t dereference;
   char* variable_or_procedure;
+  uint64_t not;
 
   // assert: n = allocated_temporaries
 
@@ -5358,7 +5555,7 @@ uint64_t compile_factor() {
       cast = compile_cast(UNDECLARED_T);
     else {
       // not a cast but: "(" expression ")"
-      type = compile_expression();
+      type = compile_bw_or();
 
       get_expected_symbol(SYM_RPARENTHESIS);
 
@@ -5385,6 +5582,13 @@ uint64_t compile_factor() {
     get_symbol();
   } else
     dereference = 0;
+  // optional: "~"
+  if (symbol == SYM_NOT) {
+    not = 1;
+
+    get_symbol();
+  } else
+    not = 0;
 
   if (symbol == SYM_SIZEOF) {
     // "sizeof" "(" type ")"
@@ -5434,7 +5638,7 @@ uint64_t compile_factor() {
     // "(" expression ")"
     get_symbol();
 
-    type = compile_expression();
+    type = compile_bw_or();
 
     get_expected_symbol(SYM_RPARENTHESIS);
   } else {
@@ -5463,6 +5667,9 @@ uint64_t compile_factor() {
     }
     // subtract from 0
     emit_sub(current_temporary(), REG_ZR, current_temporary());
+  }
+  if (not) {
+    emit_xori(current_temporary(), current_temporary(), -1);  // because -1 is considered in 2's complement as 11111...
   }
 
   // assert: allocated_temporaries == n + 1
@@ -5611,7 +5818,7 @@ void compile_if() {
       // "if" "(" expression ")"
       get_symbol();
 
-      compile_expression();
+      compile_bw_or();
 
       // if the "if" condition is false we skip the true case
       // by branching to "else" (if provided)
@@ -5699,7 +5906,7 @@ void compile_while() {
     if (symbol == SYM_LPARENTHESIS) {
       get_symbol();
 
-      compile_expression();
+      compile_bw_or();
 
       // if the "while" condition is false
       // we skip the "while" body by branching to the end
@@ -6119,7 +6326,7 @@ uint64_t compile_call(char* procedure) {
 
   if (is_expression()) {
     // try parsing first actual parameter
-    compile_expression();
+    compile_bw_or();
 
     // TODO: check if types of actual and formal parameters match
 
@@ -6140,7 +6347,7 @@ uint64_t compile_call(char* procedure) {
       // try parsing next actual parameter
       get_symbol();
 
-      compile_expression();
+      compile_bw_or();
 
       // push next actual parameter onto stack in reverse (!) order
       emit_store(REG_SP, number_of_actual_parameters * WORDSIZE, current_temporary());
@@ -6207,7 +6414,7 @@ void compile_return() {
 
   // optional: expression
   if (symbol != SYM_SEMICOLON) {
-    type = compile_expression();
+    type = compile_bw_or();
 
     if (type != return_type)
       type_warning(return_type, type);
@@ -7077,11 +7284,11 @@ void decode_u_format() {
 // -----------------------------------------------------------------
 
 uint64_t get_total_number_of_instructions() {
-  return ic_lui + ic_addi + ic_add + ic_sub + ic_mul + ic_divu + ic_remu + ic_sltu + ic_sll + ic_srl + ic_load + ic_store + ic_beq + ic_jal + ic_jalr + ic_ecall;
+  return ic_lui + ic_addi + ic_add + ic_sub + ic_mul + ic_divu + ic_remu + ic_sltu + ic_sll + ic_srl + ic_and + ic_or + ic_xori + ic_load + ic_store + ic_beq + ic_jal + ic_jalr + ic_ecall;
 }
 
 uint64_t get_total_number_of_nops() {
-  return nopc_lui + nopc_addi + nopc_add + nopc_sub + nopc_mul + nopc_divu + nopc_remu + nopc_sltu + nopc_sll + nopc_srl + nopc_load + nopc_store + nopc_beq + nopc_jal + nopc_jalr;
+  return nopc_lui + nopc_addi + nopc_add + nopc_sub + nopc_mul + nopc_divu + nopc_remu + nopc_sltu + nopc_sll + nopc_srl + nopc_and + nopc_or + nopc_xori + nopc_load + nopc_store + nopc_beq + nopc_jal + nopc_jalr;
 }
 
 void print_instruction_counter(uint64_t counter, uint64_t ins) {
@@ -7137,6 +7344,12 @@ void print_instruction_counters() {
   print_instruction_counter_with_nops(ic_sll, nopc_sll, SLL);
   printf(", ");
   print_instruction_counter_with_nops(ic_srl, nopc_srl, SRL);
+  printf(", ");
+  print_instruction_counter_with_nops(ic_and, nopc_and, AND);
+  printf(", ");
+  print_instruction_counter_with_nops(ic_or, nopc_or, OR);
+  printf(", ");
+  print_instruction_counter_with_nops(ic_xori, nopc_xori, XORI);
   println();
 
   printf("%s: compare: ", selfie_name);
@@ -7311,6 +7524,24 @@ void emit_srl(uint64_t rd, uint64_t rs1, uint64_t rs2) {
   emit_instruction(encode_r_format(F7_SRL, rs2, rs1, F3_SRL, rd, OP_OP));
 
   ic_srl = ic_srl + 1;
+}
+
+void emit_and(uint64_t rd, uint64_t rs1, uint64_t rs2){
+  emit_instruction(encode_r_format(F7_AND, rs2, rs1, F3_AND, rd, OP_OP));
+
+  ic_and = ic_and + 1;
+}
+
+void emit_or(uint64_t rd, uint64_t rs1, uint64_t rs2){
+  emit_instruction(encode_r_format(F7_OR, rs2, rs1, F3_OR, rd, OP_OP));
+
+  ic_or = ic_or + 1;
+}
+
+void emit_xori(uint64_t rd, uint64_t rs1, uint64_t immediate){
+  emit_instruction(encode_i_format(immediate, rs1, F3_XORI, rd, OP_IMM));
+
+  ic_xori = ic_xori + 1;
 }
 
 void emit_load(uint64_t rd, uint64_t rs1, uint64_t immediate) {
@@ -9332,6 +9563,8 @@ void do_sltu() {
 }
 
 void do_sll() {
+  // shift left logical
+
   uint64_t next_rd_value;
 
   read_register(rs1);
@@ -9356,6 +9589,8 @@ void do_sll() {
 }
 
 void do_srl() {
+  // shift right logical
+
   uint64_t next_rd_value;
 
   read_register(rs1);
@@ -9377,6 +9612,84 @@ void do_srl() {
   pc = pc + INSTRUCTIONSIZE;
 
   ic_srl = ic_srl + 1;
+}
+
+void do_and() {
+  // bitwise and
+
+  uint64_t next_rd_value;
+
+  read_register(rs1);
+  read_register(rs2);
+
+  if (rd != REG_ZR) {
+    // semantics of &
+    next_rd_value = *(registers + rs1) & *(registers + rs2);
+
+    if (*(registers + rd) != next_rd_value)
+      *(registers + rd) = next_rd_value;
+    else
+      nopc_and = nopc_and + 1;
+  } else
+    nopc_and = nopc_and + 1;
+
+  write_register(rd);
+
+  pc = pc + INSTRUCTIONSIZE;
+
+  ic_and = ic_and + 1;
+}
+
+void do_or() {
+  // bitwise or
+
+  uint64_t next_rd_value;
+
+  read_register(rs1);
+  read_register(rs2);
+
+  if (rd != REG_ZR) {
+    // semantics of |
+    next_rd_value = *(registers + rs1) | *(registers + rs2);
+
+    if (*(registers + rd) != next_rd_value)
+      *(registers + rd) = next_rd_value;
+    else
+      nopc_or = nopc_or + 1;
+  } else
+    nopc_or = nopc_or + 1;
+
+  write_register(rd);
+
+  pc = pc + INSTRUCTIONSIZE;
+
+  ic_or = ic_or + 1;
+}
+
+void do_xori() {
+  // bitwise xor (exclusive or with immediate value)
+
+  uint64_t next_rd_value;
+
+  // tolerate unwrapped values in register-to-register transfers
+  read_register_check_wrap(rs1, imm);
+
+  if (rd != REG_ZR) {
+    // semantics of ^
+    next_rd_value = *(registers + rs1) ^ imm;
+
+    if (*(registers + rd) != next_rd_value)
+      *(registers + rd) = next_rd_value;
+    else
+      nopc_xori = nopc_xori + 1;
+  } else
+    nopc_xori = nopc_xori + 1;
+
+  write_register(rd);
+
+  pc = pc + INSTRUCTIONSIZE;
+
+  ic_xori = ic_xori + 1;
 }
 
 uint64_t print_load() {
@@ -9889,6 +10202,12 @@ uint64_t print_instruction() {
     return print_add_sub_mul_divu_remu_sltu();
   else if (is == SRL)
     return print_add_sub_mul_divu_remu_sltu();
+  else if (is == AND)
+    return print_add_sub_mul_divu_remu_sltu();
+  else if (is == OR)
+    return print_add_sub_mul_divu_remu_sltu();
+  else if (is == XORI)
+    return print_addi();
   else if (is == BEQ)
     return print_beq();
   else if (is == JAL)
@@ -10155,6 +10474,8 @@ void decode() {
 
     if (funct3 == F3_ADDI)
       is = ADDI;
+    else if (funct3 == F3_XORI)
+      is = XORI; 
   } else if (opcode == OP_LOAD) {
     decode_i_format();
 
@@ -10171,7 +10492,7 @@ void decode() {
         is = STORE;
     } else if (funct3 == F3_SW)
       is = STORE;
-  } else if (opcode == OP_OP) { // could be ADD, SUB, MUL, DIVU, REMU, SLTU, SLL, SRL
+  } else if (opcode == OP_OP) { // could be ADD, SUB, MUL, DIVU, REMU, SLTU, SLL, SRL, AND, OR
     decode_r_format();
 
     if (funct3 == F3_ADD) { // = F3_SUB = F3_MUL
@@ -10189,13 +10510,18 @@ void decode() {
     } else if (funct3 == F3_REMU) {
       if (funct7 == F7_REMU)
         is = REMU;
+      else if (funct7 == F7_AND) // AND has same func3 as REMU
+        is = AND; 
     } else if (funct3 == F3_SLTU) {
       if (funct7 == F7_SLTU)
         is = SLTU;
     } else if (funct3 == F3_SLL) {
       if (funct7 == F7_SLL)
         is = SLL;
-    }
+    } else if (funct3 == F3_OR) {
+	      if (funct7 == F7_OR)
+		      is = OR;
+	  }
   } else if (opcode == OP_BRANCH) {
     decode_b_format();
 
@@ -10269,6 +10595,12 @@ void execute() {
     do_sll();
   else if (is == SRL)
     do_srl();
+  else if (is == AND)
+    do_and();
+  else if (is == OR)
+	  do_or();
+  else if (is == XORI)
+	  do_xori();
   else if (is == BEQ)
     do_beq();
   else if (is == JAL)
@@ -10316,6 +10648,15 @@ void execute_record() {
   } else if (is == SRL) {
     record_lui_addi_add_sub_mul_divu_remu_sltu_jal_jalr();
     do_srl();
+  } else if (is == AND) {
+	  record_lui_addi_add_sub_mul_divu_remu_sltu_jal_jalr();
+	  do_and();
+  } else if (is == OR) {
+	  record_lui_addi_add_sub_mul_divu_remu_sltu_jal_jalr();
+	  do_or();
+  } else if (is == XORI) {
+	  record_lui_addi_add_sub_mul_divu_remu_sltu_jal_jalr();
+	  do_xori();
   } else if (is == BEQ) {
     record_beq();
     do_beq();
@@ -10392,6 +10733,18 @@ void execute_debug() {
   } else if (is == SRL) {
     print_add_sub_mul_divu_remu_sltu_before();
     do_srl();
+    print_addi_add_sub_mul_divu_remu_sltu_after();
+  } else if (is == AND) {
+    print_add_sub_mul_divu_remu_sltu_before();
+    do_and();
+    print_addi_add_sub_mul_divu_remu_sltu_after();
+  } else if (is == OR) {
+    print_add_sub_mul_divu_remu_sltu_before();
+    do_or();
+    print_addi_add_sub_mul_divu_remu_sltu_after();
+  } else if (is == XORI) {
+    print_addi_before();
+    do_xori();
     print_addi_add_sub_mul_divu_remu_sltu_after();
   } else if (is == BEQ) {
     print_beq_before();
