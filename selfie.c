@@ -5238,6 +5238,8 @@ uint64_t compile_logical_or() {
   uint64_t ltype;
   uint64_t operator_symbol;
   uint64_t rtype;
+  uint64_t branch_forward_to_rhs;
+  uint64_t jump_forward_to_end;
 
   // assert: n = allocated_temporaries
 
@@ -5250,6 +5252,15 @@ uint64_t compile_logical_or() {
 
     get_symbol();
 
+    // if the LHS is false, we jump to the RHS
+    branch_forward_to_rhs = code_size;
+    emit_beq(current_temporary(), REG_ZR, 0);
+
+    // here the LHS is true, so we jump directly to the end
+    jump_forward_to_end = code_size;
+    emit_jal(REG_ZR, 0);
+
+    fixup_BFormat(branch_forward_to_rhs); // we jump here if LHS is false, in this way we also omit the above jump_forward_to_end
     rtype = compile_logical_and();
 
     // assert: allocated_temporaries == n + 2
@@ -5260,6 +5271,8 @@ uint64_t compile_logical_or() {
     if (operator_symbol == SYM_LOGICAL_OR) {
       emit_or(previous_temporary(), previous_temporary(), current_temporary());
     }
+
+    fixup_JFormat(jump_forward_to_end, code_size); // we jump here if the LHS is true
 
     tfree(1);
   }
@@ -5274,6 +5287,7 @@ uint64_t compile_logical_and() {
   uint64_t ltype;
   uint64_t operator_symbol;
   uint64_t rtype;
+  uint64_t branch_forward_to_end;
 
   // assert: n = allocated_temporaries
 
@@ -5285,6 +5299,12 @@ uint64_t compile_logical_and() {
     operator_symbol = symbol;
 
     get_symbol();
+    
+    // if the LHS is false, we jump to the end
+    // branch_forward_to_end is a reference that is given as parameter at a later fixup_BFormat, so we can jump 
+    // there and not in 0 (wrong instruction, because we don't know where to jump now)
+    branch_forward_to_end = code_size;
+    emit_beq(current_temporary(), REG_ZR, 0);
 
     rtype = compile_bw_or();
 
@@ -5296,6 +5316,8 @@ uint64_t compile_logical_and() {
     if (operator_symbol == SYM_LOGICAL_AND) {
       emit_and(previous_temporary(), previous_temporary(), current_temporary());
     }
+
+    fixup_BFormat(branch_forward_to_end); // we jump here (the end) if the above LHS is false
 
     tfree(1);
   }
